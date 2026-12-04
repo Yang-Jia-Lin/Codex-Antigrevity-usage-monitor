@@ -53,11 +53,12 @@ internal sealed class ProviderHoverPopup : Form
         Rectangle screenBounds,
         AppSettings settings,
         UsageSnapshot snapshot,
+        SystemUsageSnapshot systemUsage,
         CodexActivityState activityState,
         float dpiScale,
         uint dpi)
     {
-        using Bitmap rendered = RenderCard(provider, settings, snapshot, activityState, dpiScale, dpi);
+        using Bitmap rendered = RenderCard(provider, settings, snapshot, systemUsage, activityState, dpiScale, dpi);
         Size size = rendered.Size;
 
         int desiredX = targetScreenRect.Left + (targetScreenRect.Width - size.Width) / 2;
@@ -87,6 +88,7 @@ internal sealed class ProviderHoverPopup : Form
         CompactBarRenderer.ProviderKind provider,
         AppSettings settings,
         UsageSnapshot snapshot,
+        SystemUsageSnapshot systemUsage,
         CodexActivityState activityState,
         float scale,
         uint dpi)
@@ -108,20 +110,13 @@ internal sealed class ProviderHoverPopup : Form
             ? Color.FromArgb(26, 15, 23, 42)
             : Color.FromArgb(26, 255, 255, 255);
 
-        (string providerName, string? badgeText, Color badgeDotColor,
-         QuotaWindow? fiveHour, MetricSettings fiveHourSettings,
-         QuotaWindow? weekly, MetricSettings weeklySettings) = ResolveProviderData(provider, settings, snapshot, activityState);
-
-        string fiveHourPct = FormatPercent(fiveHour, settings.PercentageMode);
-        string weeklyPct = FormatPercent(weekly, settings.PercentageMode);
-        string fiveHourReset = FormatDetailedReset(fiveHour, settings.Language);
-        string weeklyReset = FormatDetailedReset(weekly, settings.Language);
+        CardModel model = BuildCardModel(provider, settings, snapshot, systemUsage, activityState);
 
         using var headerFont = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Point);
         using var badgeFont = new Font("Segoe UI", 8.25f, FontStyle.Regular, GraphicsUnit.Point);
         using var rowLabelFont = new Font("Segoe UI", 8.75f, FontStyle.Bold, GraphicsUnit.Point);
         using var rowPctFont = new Font("Segoe UI", 9f, FontStyle.Bold, GraphicsUnit.Point);
-        using var rowResetFont = new Font("Segoe UI", 8.5f, FontStyle.Regular, GraphicsUnit.Point);
+        using var rowRightFont = new Font("Segoe UI", 8.5f, FontStyle.Regular, GraphicsUnit.Point);
 
         int padX = S(12, scale);
         int padY = S(9, scale);
@@ -132,26 +127,25 @@ internal sealed class ProviderHoverPopup : Form
         int rowHeight = S(20, scale);
         int rowGap = S(2, scale);
 
-        int width;
-        int labelColW, pctColW, resetColW;
+        int width, labelColW, pctColW;
         using (var measureBmp = new Bitmap(1, 1))
         {
             measureBmp.SetResolution(dpi, dpi);
             using var mg = Graphics.FromImage(measureBmp);
             mg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-            int headerLeftW = iconSize + S(6, scale) + Measure(mg, providerName, headerFont);
-            int headerRightW = string.IsNullOrEmpty(badgeText)
+            int headerLeftW = iconSize + S(6, scale) + Measure(mg, model.Title, headerFont);
+            int headerRightW = string.IsNullOrEmpty(model.BadgeText)
                 ? 0
-                : S(14, scale) + (badgeDotColor != Color.Empty ? dotSize + S(5, scale) : 0) + Measure(mg, badgeText, badgeFont);
+                : S(14, scale) + (model.BadgeDot != Color.Empty ? dotSize + S(5, scale) : 0) + Measure(mg, model.BadgeText, badgeFont);
             int headerW = headerLeftW + headerRightW;
 
-            labelColW = Math.Max(Measure(mg, "5H", rowLabelFont), Measure(mg, "WK", rowLabelFont));
+            labelColW = Math.Max(Measure(mg, model.Row1Label, rowLabelFont), Measure(mg, model.Row2Label, rowLabelFont));
             pctColW = Math.Max(Measure(mg, "100%", rowPctFont),
-                Math.Max(Measure(mg, fiveHourPct, rowPctFont), Measure(mg, weeklyPct, rowPctFont)));
-            resetColW = Math.Max(Measure(mg, fiveHourReset, rowResetFont), Measure(mg, weeklyReset, rowResetFont));
+                Math.Max(Measure(mg, model.Row1Value, rowPctFont), Measure(mg, model.Row2Value, rowPctFont)));
+            int rightColW = Math.Max(Measure(mg, model.Row1Detail, rowRightFont), Measure(mg, model.Row2Detail, rowRightFont));
 
-            int rowW = dotSize + S(6, scale) + labelColW + S(8, scale) + pctColW + S(14, scale) + resetColW;
+            int rowW = dotSize + S(6, scale) + labelColW + S(8, scale) + pctColW + S(14, scale) + rightColW;
             width = Math.Max(S(200, scale), Math.Max(headerW, rowW) + padX * 2);
         }
 
@@ -176,39 +170,35 @@ internal sealed class ProviderHoverPopup : Form
             g.DrawPath(borderPen, cardPath);
         }
 
-        // Header
         int y = padY;
         var iconRect = new Rectangle(padX, y + (headerHeight - iconSize) / 2, iconSize, iconSize);
         CompactBarRenderer.DrawProviderIcon(g, provider, iconRect, light, scale);
 
         var nameRect = new Rectangle(iconRect.Right + S(6, scale), y, width - iconRect.Right - padX, headerHeight);
-        DrawText(g, providerName, headerFont, nameRect, primaryText, StringAlignment.Near);
+        DrawText(g, model.Title, headerFont, nameRect, primaryText, StringAlignment.Near);
 
-        if (!string.IsNullOrEmpty(badgeText))
+        if (!string.IsNullOrEmpty(model.BadgeText))
         {
-            int badgeTextW = Measure(g, badgeText, badgeFont);
+            int badgeTextW = Measure(g, model.BadgeText, badgeFont);
             int badgeX = width - padX - badgeTextW;
             var badgeRect = new Rectangle(badgeX, y, badgeTextW + S(2, scale), headerHeight);
-            DrawText(g, badgeText, badgeFont, badgeRect, secondaryText, StringAlignment.Far);
+            DrawText(g, model.BadgeText, badgeFont, badgeRect, secondaryText, StringAlignment.Far);
 
-            if (badgeDotColor != Color.Empty)
+            if (model.BadgeDot != Color.Empty)
             {
                 var dotRect = new Rectangle(badgeX - dotSize - S(5, scale), y + (headerHeight - dotSize) / 2, dotSize, dotSize);
-                using var dotBrush = new SolidBrush(badgeDotColor);
+                using var dotBrush = new SolidBrush(model.BadgeDot);
                 g.FillEllipse(dotBrush, dotRect);
             }
         }
 
-        // Divider
         y += headerHeight + dividerMargin;
         using (var sepPen = new Pen(dividerColor, Math.Max(1f, scale)))
             g.DrawLine(sepPen, padX, y, width - padX, y);
         y += 1 + dividerMargin;
 
-        // Rows
-        void DrawMetricRow(int rowY, string label, string pct, string reset, MetricSettings metricSettings, Color fallbackDot)
+        void DrawMetricRow(int rowY, string label, string val, string detail, Color dotColor)
         {
-            Color dotColor = HexColor.ParseOrDefault(metricSettings.FillColor, fallbackDot);
             var dotRect = new Rectangle(padX, rowY + (rowHeight - dotSize) / 2, dotSize, dotSize);
             using (var dotBrush = new SolidBrush(Color.FromArgb(255, dotColor.R, dotColor.G, dotColor.B)))
                 g.FillEllipse(dotBrush, dotRect);
@@ -217,45 +207,71 @@ internal sealed class ProviderHoverPopup : Form
             DrawText(g, label, rowLabelFont, new Rectangle(labelX, rowY, labelColW + S(2, scale), rowHeight), secondaryText, StringAlignment.Near);
 
             int pctX = labelX + labelColW + S(8, scale);
-            DrawText(g, pct, rowPctFont, new Rectangle(pctX, rowY, pctColW + S(2, scale), rowHeight), primaryText, StringAlignment.Far);
+            DrawText(g, val, rowPctFont, new Rectangle(pctX, rowY, pctColW + S(2, scale), rowHeight), primaryText, StringAlignment.Far);
 
             int resetX = pctX + pctColW + S(12, scale);
             int resetW = Math.Max(1, width - padX - resetX);
-            DrawText(g, reset, rowResetFont, new Rectangle(resetX, rowY, resetW, rowHeight), secondaryText, StringAlignment.Far);
+            DrawText(g, detail, rowRightFont, new Rectangle(resetX, rowY, resetW, rowHeight), secondaryText, StringAlignment.Far);
         }
 
-        DrawMetricRow(y, "5H", fiveHourPct, fiveHourReset, fiveHourSettings, Color.FromArgb(98, 214, 167));
-        DrawMetricRow(y + rowHeight + rowGap, "WK", weeklyPct, weeklyReset, weeklySettings, Color.FromArgb(119, 168, 255));
+        DrawMetricRow(y, model.Row1Label, model.Row1Value, model.Row1Detail, model.Row1Dot);
+        DrawMetricRow(y + rowHeight + rowGap, model.Row2Label, model.Row2Value, model.Row2Detail, model.Row2Dot);
 
         return bitmap;
     }
 
-    private static (
-        string Name,
-        string? BadgeText,
-        Color BadgeDot,
-        QuotaWindow? FiveHour,
-        MetricSettings FiveHourSettings,
-        QuotaWindow? Weekly,
-        MetricSettings WeeklySettings)
-        ResolveProviderData(
-            CompactBarRenderer.ProviderKind provider,
-            AppSettings settings,
-            UsageSnapshot snapshot,
-            CodexActivityState activityState)
+    private sealed record CardModel(
+        string Title, string? BadgeText, Color BadgeDot,
+        string Row1Label, string Row1Value, string Row1Detail, Color Row1Dot,
+        string Row2Label, string Row2Value, string Row2Detail, Color Row2Dot);
+
+    private static CardModel BuildCardModel(
+        CompactBarRenderer.ProviderKind provider,
+        AppSettings settings,
+        UsageSnapshot snapshot,
+        SystemUsageSnapshot systemUsage,
+        CodexActivityState activityState)
     {
-        AntigravityUsageSnapshot? agy = snapshot.Antigravity;
+        bool zh = settings.Language is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional;
+        Color Dot(MetricSettings ms, Color fb) => HexColor.ParseOrDefault(ms.FillColor, fb);
+
         switch (provider)
         {
             case CompactBarRenderer.ProviderKind.Gemini:
-                return ("Gemini", "Antigravity", Color.Empty,
-                    agy?.GeminiFiveHour, settings.GeminiFiveHour,
-                    agy?.GeminiWeekly, settings.GeminiWeekly);
+            {
+                AntigravityUsageSnapshot? agy = snapshot.Antigravity;
+                return new CardModel("Gemini", "Antigravity", Color.Empty,
+                    "5H", FormatPercent(agy?.GeminiFiveHour, settings.PercentageMode), FormatDetailedReset(agy?.GeminiFiveHour, settings.Language), Dot(settings.GeminiFiveHour, Color.FromArgb(90, 169, 255)),
+                    "WK", FormatPercent(agy?.GeminiWeekly, settings.PercentageMode), FormatDetailedReset(agy?.GeminiWeekly, settings.Language), Dot(settings.GeminiWeekly, Color.FromArgb(166, 139, 255)));
+            }
             case CompactBarRenderer.ProviderKind.Claude:
-                return ("Claude", "Antigravity", Color.Empty,
-                    agy?.ClaudeFiveHour, settings.ClaudeFiveHour,
-                    agy?.ClaudeWeekly, settings.ClaudeWeekly);
+            {
+                AntigravityUsageSnapshot? agy = snapshot.Antigravity;
+                return new CardModel("Claude", "Antigravity", Color.Empty,
+                    "5H", FormatPercent(agy?.ClaudeFiveHour, settings.PercentageMode), FormatDetailedReset(agy?.ClaudeFiveHour, settings.Language), Dot(settings.ClaudeFiveHour, Color.FromArgb(229, 142, 101)),
+                    "WK", FormatPercent(agy?.ClaudeWeekly, settings.PercentageMode), FormatDetailedReset(agy?.ClaudeWeekly, settings.Language), Dot(settings.ClaudeWeekly, Color.FromArgb(242, 198, 109)));
+            }
+            case CompactBarRenderer.ProviderKind.ClaudeCode:
+            {
+                ClaudeCodeUsageSnapshot? cc = snapshot.ClaudeCode;
+                string badge = cc is { IsSignedIn: true } ? "CLI" : (zh ? "未登录" : "Not signed in");
+                string fallbackDetail = cc is { IsSignedIn: false } ? (zh ? "未检测到登录" : "No local login") : Localization.Text(settings.Language, "Unavailable");
+                return new CardModel("Claude Code", badge, Color.Empty,
+                    "5H", FormatPercent(cc?.FiveHour, settings.PercentageMode), cc?.FiveHour is null ? fallbackDetail : FormatDetailedReset(cc.FiveHour, settings.Language), Dot(settings.ClaudeCodeFiveHour, Color.FromArgb(223, 124, 91)),
+                    "WK", FormatPercent(cc?.Weekly, settings.PercentageMode), cc?.Weekly is null ? fallbackDetail : FormatDetailedReset(cc.Weekly, settings.Language), Dot(settings.ClaudeCodeWeekly, Color.FromArgb(201, 146, 246)));
+            }
+            case CompactBarRenderer.ProviderKind.System:
+            {
+                string sysTitle = zh ? "系统资源" : "System";
+                string live = zh ? "实时" : "Live";
+                string cpuPct = systemUsage.CpuPercent is null ? "--%" : $"{Math.Round(systemUsage.CpuPercent.Value):0}%";
+                string ramPct = systemUsage.MemoryPercent is null ? "--%" : $"{Math.Round(systemUsage.MemoryPercent.Value):0}%";
+                return new CardModel(sysTitle, live, Color.Empty,
+                    "CPU", cpuPct, zh ? "处理器占用" : "Processor", Dot(settings.Cpu, Color.FromArgb(76, 201, 176)),
+                    "RAM", ramPct, zh ? "内存占用" : "Memory", Dot(settings.Memory, Color.FromArgb(245, 169, 98)));
+            }
             default:
+            {
                 string stateKey = activityState switch
                 {
                     CodexActivityState.Working => "ActivityWorking",
@@ -264,9 +280,10 @@ internal sealed class ProviderHoverPopup : Form
                     _ => "ActivityUnknown"
                 };
                 Color dot = CompactBarRenderer.ActivityColor(settings, activityState, activityPulseBright: true);
-                return ("ChatGPT", Localization.Text(settings.Language, stateKey), dot,
-                    snapshot.FiveHour, settings.FiveHour,
-                    snapshot.Weekly, settings.Weekly);
+                return new CardModel("ChatGPT", Localization.Text(settings.Language, stateKey), dot,
+                    "5H", FormatPercent(snapshot.FiveHour, settings.PercentageMode), FormatDetailedReset(snapshot.FiveHour, settings.Language), Dot(settings.FiveHour, Color.FromArgb(98, 214, 167)),
+                    "WK", FormatPercent(snapshot.Weekly, settings.PercentageMode), FormatDetailedReset(snapshot.Weekly, settings.Language), Dot(settings.Weekly, Color.FromArgb(119, 168, 255)));
+            }
         }
     }
 
@@ -279,8 +296,7 @@ internal sealed class ProviderHoverPopup : Form
 
     private static string FormatDetailedReset(QuotaWindow? window, AppLanguage language)
     {
-        if (window is null)
-            return Localization.Text(language, "Unavailable");
+        if (window is null) return Localization.Text(language, "Unavailable");
         if (window.ResetsAt is null)
         {
             return window.RemainingPercent >= 99.5
@@ -294,9 +310,7 @@ internal sealed class ProviderHoverPopup : Form
                 }
                 : Localization.Text(language, "ResetUnknown");
         }
-        return Localization.Format(
-            language,
-            "ResetAt",
+        return Localization.Format(language, "ResetAt",
             window.ResetsAt.Value.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture));
     }
 
@@ -325,12 +339,7 @@ internal sealed class ProviderHoverPopup : Form
             var dest = new NativePoint(location.X, location.Y);
             var src = new NativePoint(0, 0);
             var sz = new NativeSize(_bitmap.Width, _bitmap.Height);
-            var blend = new BlendFunction
-            {
-                BlendOp = 0,
-                SourceConstantAlpha = 255,
-                AlphaFormat = 1
-            };
+            var blend = new BlendFunction { BlendOp = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
             UpdateLayeredWindow(Handle, screenDc, ref dest, ref sz, memoryDc, ref src, 0, ref blend, 2);
             SetWindowPos(Handle, new IntPtr(-1), location.X, location.Y, _bitmap.Width, _bitmap.Height, 0x0010 | 0x0040);
         }

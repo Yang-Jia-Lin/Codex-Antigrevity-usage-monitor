@@ -74,6 +74,8 @@ internal sealed class SettingsToggle : CheckBox
     public SettingsToggle() { SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true); Cursor = Cursors.Hand; }
     public override Size GetPreferredSize(Size proposedSize)
     {
+        if (string.IsNullOrEmpty(Text))
+            return new Size(42, 34);
         var size = TextRenderer.MeasureText(Text, Font);
         return new Size(size.Width + 58, Math.Max(34, size.Height + 12));
     }

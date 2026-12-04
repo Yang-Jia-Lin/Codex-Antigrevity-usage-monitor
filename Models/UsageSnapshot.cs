@@ -23,6 +23,19 @@ public sealed record AntigravityUsageSnapshot(
         || ClaudeWeekly is not null;
 }
 
+public sealed record ClaudeCodeUsageSnapshot(
+    QuotaWindow? FiveHour,
+    QuotaWindow? Weekly,
+    DateTimeOffset UpdatedAt,
+    string? Error = null,
+    bool IsSignedIn = false)
+{
+    public static ClaudeCodeUsageSnapshot Empty { get; } =
+        new(null, null, DateTimeOffset.MinValue, null, false);
+
+    public bool HasAnyQuota => FiveHour is not null || Weekly is not null;
+}
+
 public sealed record UsageSnapshot(
     QuotaWindow? FiveHour,
     QuotaWindow? Weekly,
@@ -32,8 +45,11 @@ public sealed record UsageSnapshot(
     string? Error = null,
     DateOnly? LastTokenUsageDate = null,
     string? TokenUsageStatus = null,
-    AntigravityUsageSnapshot? Antigravity = null)
+    AntigravityUsageSnapshot? Antigravity = null,
+    ClaudeCodeUsageSnapshot? ClaudeCode = null)
 {
     public static UsageSnapshot Waiting { get; } =
-        new(null, null, null, null, DateTimeOffset.MinValue, "사용량을 불러오는 중", Antigravity: AntigravityUsageSnapshot.Empty);
+        new(null, null, null, null, DateTimeOffset.MinValue, "正在加载用量…",
+            Antigravity: AntigravityUsageSnapshot.Empty,
+            ClaudeCode: ClaudeCodeUsageSnapshot.Empty);
 }

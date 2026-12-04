@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using CodexUsageMonitor.Models;
 using CodexUsageMonitor.Services;
 
@@ -11,93 +12,108 @@ public sealed partial class SettingsForm : Form
         CompactBarStyle.Light,
         CompactBarStyle.LabelBoxes,
         CompactBarStyle.NeonGlow,
-        CompactBarStyle.CompactRows,
-        CompactBarStyle.Gradient,
-        CompactBarStyle.MinimalIcons
+        CompactBarStyle.Gradient
     ];
     private static readonly CodexPalette[] PaletteValues = CompactBarPaletteCatalog.Values;
 
     private readonly AppSettings _draft;
-    private readonly List<SettingsComboBox> _presentationCombos = [];
-    private readonly List<Action> _colorButtonLanguageUpdates = [];
+    private readonly List<Action> _colorButtonUpdates = [];
     private readonly List<Action> _refreshDraftEditors = [];
+    private readonly List<SettingsRow> _responsiveRows = [];
+    private readonly List<GroupBox> _responsiveSections = [];
+    private readonly List<Control> _tabContents = [];
+    private readonly List<(DisplayItemId Item, Control Row)> _metricColorRows = [];
+
     private AppLanguage _displayLanguage;
     private bool _updatingLanguage;
     private bool _loadingControls;
-    private readonly CheckBox _showCompactBar = new SettingsToggle() { AutoSize = true };
-    private readonly CheckBox _startWithWindows = new SettingsToggle() { AutoSize = true };
-    private readonly CheckBox _quotaNotifications = new SettingsToggle() { AutoSize = true };
-    private readonly CheckBox _quietHours = new SettingsToggle() { AutoSize = true };
-    private readonly SettingsComboBox _language = NewCombo();
-    private readonly SettingsComboBox _compactBarStyle = NewCombo();
-    private readonly SettingsComboBox _codexPalette = NewCombo();
+
+    // General tab controls
+    private readonly SettingsToggle _showCompactBar = new() { AutoSize = true };
+    private readonly SettingsToggle _startWithWindows = new() { AutoSize = true };
+    private readonly SettingsComboBox _language = NewCombo(220);
+    private readonly SettingsNumericUpDown _refreshSeconds = new() { Minimum = 30, Maximum = 1800, Increment = 30, Width = 90 };
+    private readonly SettingsToggle _quotaNotifications = new() { AutoSize = true };
     private readonly SettingsNumericUpDown _fiveHourNotificationPercent = new() { Minimum = 1, Maximum = 99, Width = 80 };
     private readonly SettingsNumericUpDown _weeklyNotificationPercent = new() { Minimum = 1, Maximum = 99, Width = 80 };
-    private readonly SettingsComboBox _themeVariant = NewCombo();
-    private readonly SettingsComboBox _percentageMode = NewCombo();
-    private readonly SettingsComboBox _resetTimeDisplayMode = NewCombo();
-    private readonly SettingsComboBox _presetSlot = new() { Width = 125 };
-    private readonly Button _presetLoadButton = new SettingsButton() { AutoSize = true };
-    private readonly SettingsNumericUpDown _compactBarScale = new() { Minimum = 50, Maximum = 200, Increment = 10, Width = 72 };
-    private readonly TrackBar _compactBarScaleSlider = new SettingsTrackBar { Minimum = 50, Maximum = 200, TickFrequency = 10, SmallChange = 10, LargeChange = 20, Width = 155 };
-    private readonly SettingsNumericUpDown _refreshSeconds = new() { Minimum = 30, Maximum = 1800, Increment = 30, Width = 90 };
+    private readonly SettingsToggle _quietHours = new() { AutoSize = true };
     private readonly SettingsNumericUpDown _quietHoursStart = new() { Minimum = 0, Maximum = 23, Width = 90 };
     private readonly SettingsNumericUpDown _quietHoursEnd = new() { Minimum = 0, Maximum = 23, Width = 90 };
-    private readonly TextBox _codexPath = new() { Width = 420 };
-    private readonly TextBox _agyPath = new() { Width = 420 };
-    private readonly Label _aboutDescription = new() { AutoSize = true, MaximumSize = new Size(460, 0) };
+    private readonly TextBox _codexPath = new() { Width = 360 };
+    private readonly TextBox _agyPath = new() { Width = 360 };
+
+    // Display tab controls
+    private readonly SettingsToggle _enableCodex = new() { AutoSize = true };
+    private readonly SettingsToggle _showActivityPanel = new() { AutoSize = true };
+    private readonly SettingsToggle _enableAntigravity = new() { AutoSize = true };
+    private readonly SettingsToggle _showAgyGemini = new() { AutoSize = true };
+    private readonly SettingsToggle _showAgyClaude = new() { AutoSize = true };
+    private readonly SettingsToggle _enableClaudeCode = new() { AutoSize = true };
+    private readonly SettingsToggle _enableSystemMetrics = new() { AutoSize = true };
+    private readonly SettingsComboBox _layoutMode = NewCombo(230);
+    private readonly SettingsComboBox _percentageMode = NewCombo(230);
+    private readonly SettingsComboBox _resetTimeDisplayMode = NewCombo(230);
+    private readonly SettingsComboBox _globalPresentation = NewCombo(230);
+    private DraggableOrderList _orderList = null!;
+    private AppearancePreview _displayPreview = null!;
+    private Label _orderHintLabel = null!;
+
+    // Appearance tab controls
+    private AppearancePreview _appearancePreview = null!;
+    private readonly List<Button> _modeCards = [];
+    private FlowLayoutPanel _modesPanel = null!;
+    private readonly SettingsComboBox _codexPalette = NewCombo(230);
+    private readonly SettingsComboBox _compactBarStyle = NewCombo(230);
+    private readonly SettingsNumericUpDown _compactBarScale = new() { Minimum = 50, Maximum = 200, Increment = 10, Width = 72 };
+    private readonly TrackBar _compactBarScaleSlider = new SettingsTrackBar { Minimum = 50, Maximum = 200, TickFrequency = 10, SmallChange = 10, LargeChange = 20, Width = 150 };
+    private readonly SettingsToggle _transparentBg = new() { AutoSize = true };
+
+    // About tab controls
+    private readonly Label _aboutDescription = new() { AutoSize = true, MaximumSize = new Size(520, 0) };
     private readonly Label _versionLabel = new() { AutoSize = true };
     private readonly Label _authorLabel = new() { AutoSize = true };
     private readonly Label _licenseLabel = new() { AutoSize = true };
     private readonly LinkLabel _repositoryLink = new() { AutoSize = true };
+    private readonly LinkLabel _thanksLink = new() { AutoSize = true };
     private readonly Button _diagnosticsButton = new SettingsButton() { AutoSize = true };
-    private readonly Button _updateButton = new SettingsButton() { AutoSize = true };
-    private readonly Button _cancelManagementButton = new SettingsButton() { AutoSize = true, Visible = false };
-    private readonly Button _uninstallButton = new SettingsButton() { AutoSize = true };
-    private readonly Label _managementStatus = new() { AutoSize = true, MaximumSize = new Size(460, 0), ForeColor = Color.DimGray };
-    private readonly ProgressBar _managementProgress = new() { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 25, Width = 300, Visible = false };
-    private readonly Label _presetStatus = new() { AutoSize = true, ForeColor = Color.DimGray };
+    private readonly Label _managementStatus = new() { AutoSize = true, MaximumSize = new Size(460, 0) };
+
     private readonly System.Windows.Forms.Timer _previewTimer = new() { Interval = 33 };
+    private readonly System.Windows.Forms.Timer _appearanceTimer = new() { Interval = 1000 };
     private readonly TabControl _tabs = new AppearanceTabs() { Dock = DockStyle.Fill, Padding = new Point(14, 5) };
-    private TabPage? _displayTab;
+    private TabPage _generalTab = null!;
+    private TabPage _displayTab = null!;
+    private TabPage _appearanceTab = null!;
+    private TabPage _aboutTab = null!;
     private AppSettings? _pendingPreview;
-    private bool _checkingUpdate;
-    private bool _installingUpdate;
-    private Version? _availableUpdateVersion;
-    private bool _canUninstall;
-    private ThemeVariant[] _availableThemeValues = [];
+    private ThemeVariant? _lastSystemVariant;
+    private (CodexPalette Palette, ThemeVariant Variant, int Background, int Foreground)? _appliedWindowTheme;
 
     public AppSettings Result => _draft;
     internal AppLanguage DisplayLanguage => _displayLanguage;
     public event Action<AppSettings>? PreviewChanged;
-    public event Action<int, CompactBarPreset>? PresetSaved;
     public event EventHandler? DiagnosticsRequested;
-    public event EventHandler? UpdateRequested;
-    public event EventHandler? UpdateCancellationRequested;
-    public event EventHandler? UninstallRequested;
 
     public SettingsForm(AppSettings settings)
     {
         SuspendLayout();
         _draft = settings.Copy();
         _displayLanguage = settings.Language;
-        Text = T("SettingsTitle");
+        Text = L("AI Usage Monitor 设置", "AI Usage Monitor Settings");
         Font = new Font("Segoe UI", 10f);
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
         MinimizeBox = true;
         StartPosition = FormStartPosition.Manual;
-        MinimumSize = new Size(820, 640);
-        ClientSize = new Size(1040, 900);
+        MinimumSize = new Size(640, 480);
+        ClientSize = new Size(880, 740);
 
-        var generalTab = CreateTab("GeneralTab");
-        var displayTab = CreateTab("DisplayTab");
-        _displayTab = displayTab;
-        var aboutTab = CreateTab("AboutTab");
-        _tabs.TabPages.Add(generalTab);
-        _tabs.TabPages.Add(displayTab);
-        _tabs.TabPages.Add(aboutTab);
+        _generalTab = CreateTab();
+        _displayTab = CreateTab();
+        _appearanceTab = CreateTab();
+        _aboutTab = CreateTab();
+        _tabs.TabPages.AddRange([_generalTab, _displayTab, _appearanceTab, _aboutTab]);
 
         var mainLayout = new TableLayoutPanel
         {
@@ -106,46 +122,21 @@ public sealed partial class SettingsForm : Form
             RowCount = 2,
             Padding = new Padding(8, 8, 8, 0)
         };
+        mainLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         mainLayout.Controls.Add(_tabs, 0, 0);
         Controls.Add(mainLayout);
 
-        var generalContent = CreateTabContent(generalTab, 5);
-        var displayContent = CreateTabContent(displayTab, 8);
-        var aboutContent = CreateTabContent(aboutTab, 2);
+        FlowLayoutPanel generalContent = CreateTabContent(_generalTab);
+        FlowLayoutPanel displayContent = CreateTabContent(_displayTab);
+        FlowLayoutPanel appearanceContent = CreateTabContent(_appearanceTab);
+        FlowLayoutPanel aboutContent = CreateTabContent(_aboutTab);
 
-        SetLocalizationKey(_showCompactBar, "ShowCompactBar");
-        SetLocalizationKey(_startWithWindows, "StartWithWindows");
-        var general = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Dock = DockStyle.Top };
-        general.Controls.Add(_showCompactBar);
-        general.Controls.Add(_startWithWindows);
-        generalContent.Controls.Add(general);
-
-        _language.Items.AddRange(["English", "한국어", "简体中文", "日本語", "繁體中文"]);
-        _compactBarStyle.Items.AddRange(StyleNames());
-        _codexPalette.Items.AddRange(PaletteNames());
-        UpdateThemeVariantItems(settings.CodexPalette, settings.ThemeVariant);
-        _percentageMode.Items.AddRange([T("RemainingPercent"), T("UsedPercent")]);
-        _resetTimeDisplayMode.Items.AddRange(ResetTimeDisplayModeNames());
-        _presetSlot.Items.AddRange(PresetNames());
-        _presetSlot.SelectedIndex = 0;
-        var behavior = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 12, 0, 8), Dock = DockStyle.Top };
-        AddBehaviorRow(behavior, "Language", _language, 0);
-        AddBehaviorRow(behavior, "RefreshSeconds", _refreshSeconds, 1);
-        generalContent.Controls.Add(behavior);
-
-        generalContent.Controls.Add(CreateNotificationGroup());
-        generalContent.Controls.Add(CreateAdvancedGroup());
-
-        var note = new Label { AutoSize = true, MaximumSize = new Size(490, 0), ForeColor = Color.DimGray };
-        SetLocalizationKey(note, "SettingsNote");
-        generalContent.Controls.Add(note);
-
-        BuildAppearanceTab(displayContent);
-
-        aboutContent.Controls.Add(CreateAboutGroup());
-        aboutContent.Controls.Add(CreateManagementGroup());
+        BuildGeneralTab(generalContent);
+        BuildDisplayTab(displayContent);
+        BuildAppearanceTab(appearanceContent);
+        BuildAboutTab(aboutContent);
 
         var buttons = new FlowLayoutPanel
         {
@@ -165,108 +156,453 @@ public sealed partial class SettingsForm : Form
         mainLayout.Controls.Add(buttons, 0, 1);
         CancelButton = cancel;
 
-        _showCompactBar.Checked = settings.ShowCompactBar;
-        _startWithWindows.Checked = settings.StartWithWindows;
-        _quotaNotifications.Checked = settings.EnableQuotaNotifications;
-        _fiveHourNotificationPercent.Value = settings.NotificationPercent(PanelId.FiveHour);
-        _weeklyNotificationPercent.Value = settings.NotificationPercent(PanelId.Weekly);
-        _quietHours.Checked = settings.QuietHoursEnabled;
-        _language.SelectedIndex = (int)settings.Language;
-        _compactBarStyle.SelectedIndex = StyleIndex(settings.CompactBarStyle);
-        _codexPalette.SelectedIndex = PaletteIndex(settings.CodexPalette);
-        _themeVariant.SelectedIndex = ThemeIndex(settings.ThemeVariant);
-        _compactBarScale.Value = Math.Clamp(settings.CompactBarScalePercent, 50, 200);
-        _compactBarScaleSlider.Value = (int)_compactBarScale.Value;
-        _percentageMode.SelectedIndex = settings.PercentageMode == PercentageMode.Remaining ? 0 : 1;
-        _resetTimeDisplayMode.SelectedIndex = Math.Clamp((int)settings.ResetTimeDisplayMode, 0, 3);
-        _refreshSeconds.Value = Math.Clamp(settings.RefreshIntervalSeconds, 30, 1800);
-        _quietHoursStart.Value = Math.Clamp(settings.QuietHoursStart, 0, 23);
-        _quietHoursEnd.Value = Math.Clamp(settings.QuietHoursEnd, 0, 23);
-        UpdateQuietHoursControls();
-        _codexPath.Text = settings.CodexExecutable;
-        _agyPath.Text = settings.AgyExecutable;
-        save.Click += (_, _) => SaveAndClose();
-        _language.SelectedIndexChanged += (_, _) => ChangeLanguage();
-        _previewTimer.Tick += (_, _) => FlushPreview();
-        ResizeEnd += (_, _) =>
-        {
-            HideHorizontalScroll(_displayTab);
-        };
-        _repositoryLink.LinkClicked += (_, _) => OpenUrl(
-            "https://github.com/RHPLUSSEUNG/codex-usage-monitor");
-        _diagnosticsButton.Click += (_, _) => DiagnosticsRequested?.Invoke(this, EventArgs.Empty);
-        _updateButton.Click += (_, _) => UpdateRequested?.Invoke(this, EventArgs.Empty);
-        _cancelManagementButton.Click += (_, _) => UpdateCancellationRequested?.Invoke(this, EventArgs.Empty);
-        _uninstallButton.Click += (_, _) => UninstallRequested?.Invoke(this, EventArgs.Empty);
+        ConfigureSidebarTabs();
+        LoadValuesFromDraft();
+        WireEvents(save);
+
+        _lastSystemVariant = AppearanceTheme.SystemVariant();
+        _appearanceTimer.Tick += (_, _) => RefreshSystemThemeIfChanged();
+        _appearanceTimer.Start();
+        Shown += (_, _) => { ResizeAllTabs(); RefreshAppearance(); };
+        Resize += (_, _) => ResizeAllTabs();
+        ResizeEnd += (_, _) => ResizeAllTabs();
+        _tabs.SizeChanged += (_, _) => ResizeAllTabs();
+        _tabs.SelectedIndexChanged += (_, _) => { ResizeAllTabs(); RefreshAllPreviews(); };
         FormClosed += (_, _) =>
         {
             _previewTimer.Stop();
             _previewTimer.Dispose();
+            _appearanceTimer.Stop();
         };
-        _showCompactBar.CheckedChanged += (_, _) =>
+        Disposed += (_, _) => _appearanceTimer.Dispose();
+
+        ApplyLanguage();
+        ApplyWindowTheme();
+        ResizeAllTabs();
+        RefreshAllPreviews();
+        ResumeLayout(performLayout: false);
+    }
+
+    private void BuildGeneralTab(FlowLayoutPanel content)
+    {
+        // Section 1: 系统
+        FlowLayoutPanel sysRows = CreateSection(content, "SystemSection");
+        _showCompactBar.Text = "";
+        _startWithWindows.Text = "";
+        _language.Items.AddRange(["English", "한국어", "简体中文", "日本語", "繁體中文"]);
+        sysRows.Controls.Add(MakeRow("ShowCompactBar", _showCompactBar));
+        sysRows.Controls.Add(MakeRow("StartWithWindows", _startWithWindows));
+        sysRows.Controls.Add(MakeRow("Language", _language));
+        sysRows.Controls.Add(MakeRow("RefreshSeconds", _refreshSeconds));
+
+        // Section 2: 通知
+        FlowLayoutPanel notifRows = CreateSection(content, "NotificationsSection");
+        _quotaNotifications.Text = "";
+        _quietHours.Text = "";
+        notifRows.Controls.Add(MakeRow("QuotaNotifications", _quotaNotifications));
+        notifRows.Controls.Add(MakeRow("FiveHourNotificationThreshold", _fiveHourNotificationPercent));
+        notifRows.Controls.Add(MakeRow("WeeklyNotificationThreshold", _weeklyNotificationPercent));
+        notifRows.Controls.Add(MakeRow("QuietHours", _quietHours));
+        notifRows.Controls.Add(MakeRow("QuietHoursStart", _quietHoursStart));
+        notifRows.Controls.Add(MakeRow("QuietHoursEnd", _quietHoursEnd));
+
+        // Section 3: CLI 路径
+        FlowLayoutPanel cliRows = CreateSection(content, "CliPathsSection");
+        cliRows.Controls.Add(MakeRow("CodexExecutable", _codexPath));
+        cliRows.Controls.Add(MakeRow("AgyExecutable", _agyPath));
+    }
+
+    private void BuildDisplayTab(FlowLayoutPanel content)
+    {
+        // Live preview at top of Display tab
+        FlowLayoutPanel previewSection = CreateSection(content, "PreviewTitle");
+        _displayPreview = new AppearancePreview(_draft);
+        previewSection.Controls.Add(_displayPreview);
+
+        // Section 1: 数据源与显示项
+        FlowLayoutPanel sourceRows = CreateSection(content, "DataSourcesSection");
+        _enableCodex.Text = "";
+        _showActivityPanel.Text = "";
+        _enableAntigravity.Text = "";
+        _showAgyGemini.Text = "";
+        _showAgyClaude.Text = "";
+        _enableClaudeCode.Text = "";
+        _enableSystemMetrics.Text = "";
+
+        sourceRows.Controls.Add(MakeRow("SourceCodex", _enableCodex));
+        sourceRows.Controls.Add(MakeRow("SourceCodexActivity", _showActivityPanel, indent: 20));
+        sourceRows.Controls.Add(MakeRow("SourceAntigravity", _enableAntigravity));
+        sourceRows.Controls.Add(MakeRow("SourceAgyGemini", _showAgyGemini, indent: 20));
+        sourceRows.Controls.Add(MakeRow("SourceAgyClaude", _showAgyClaude, indent: 20));
+        sourceRows.Controls.Add(MakeRow("SourceClaudeCode", _enableClaudeCode));
+        sourceRows.Controls.Add(MakeRow("SourceSystem", _enableSystemMetrics));
+
+        // Section 2: 布局与展示
+        FlowLayoutPanel layoutRows = CreateSection(content, "LayoutOptionsSection");
+        _layoutMode.Items.AddRange(LayoutModeNames());
+        _percentageMode.Items.AddRange([T("RemainingPercent"), T("UsedPercent")]);
+        _resetTimeDisplayMode.Items.AddRange(ResetTimeDisplayModeNames());
+        _globalPresentation.Items.AddRange([T("PercentAndBar"), T("PercentOnly"), T("BarOnly")]);
+
+        layoutRows.Controls.Add(MakeRow("LayoutModeLabel", _layoutMode));
+        layoutRows.Controls.Add(MakeRow("DisplayBasis", _percentageMode));
+        layoutRows.Controls.Add(MakeRow("ResetTime", _resetTimeDisplayMode));
+        layoutRows.Controls.Add(MakeRow("Presentation", _globalPresentation));
+
+        // Section 3: 拖动排序
+        FlowLayoutPanel orderRows = CreateSection(content, "OrderSection");
+        _orderHintLabel = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 8) };
+        SetLocalizationKey(_orderHintLabel, "OrderHint");
+        orderRows.Controls.Add(_orderHintLabel);
+
+        _orderList = new DraggableOrderList { Width = 580 };
+        _orderList.OrderChanged += OnOrderListChanged;
+        orderRows.Controls.Add(_orderList);
+    }
+
+    private void BuildAboutTab(FlowLayoutPanel content)
+    {
+        FlowLayoutPanel aboutRows = CreateSection(content, "About");
+        var title = new Label
         {
-            if (_loadingControls)
-                return;
-            _draft.ShowCompactBar = _showCompactBar.Checked;
+            Text = "AI Usage Monitor",
+            AutoSize = true,
+            Font = new Font(Font.FontFamily, 15f, FontStyle.Bold),
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        _aboutDescription.Margin = new Padding(0, 0, 0, 10);
+        _versionLabel.Margin = new Padding(0, 0, 0, 4);
+        _authorLabel.Margin = new Padding(0, 0, 0, 4);
+        _repositoryLink.Margin = new Padding(0, 0, 0, 4);
+        _thanksLink.Margin = new Padding(0, 4, 0, 6);
+        _licenseLabel.Margin = new Padding(0, 0, 0, 12);
+
+        aboutRows.Controls.AddRange([title, _aboutDescription, _versionLabel, _authorLabel, _repositoryLink, _thanksLink, _licenseLabel]);
+
+        var toolsRow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            Margin = new Padding(0, 4, 0, 0)
+        };
+        toolsRow.Controls.Add(_diagnosticsButton);
+        aboutRows.Controls.Add(toolsRow);
+        aboutRows.Controls.Add(_managementStatus);
+    }
+
+    private void LoadValuesFromDraft()
+    {
+        _loadingControls = true;
+        try
+        {
+            _showCompactBar.Checked = _draft.ShowCompactBar;
+            _startWithWindows.Checked = _draft.StartWithWindows;
+            _language.SelectedIndex = Math.Clamp((int)_draft.Language, 0, 4);
+            _refreshSeconds.Value = Math.Clamp(_draft.RefreshIntervalSeconds, 30, 1800);
+            _quotaNotifications.Checked = _draft.EnableQuotaNotifications;
+            _fiveHourNotificationPercent.Value = _draft.NotificationPercent(PanelId.FiveHour);
+            _weeklyNotificationPercent.Value = _draft.NotificationPercent(PanelId.Weekly);
+            _quietHours.Checked = _draft.QuietHoursEnabled;
+            _quietHoursStart.Value = Math.Clamp(_draft.QuietHoursStart, 0, 23);
+            _quietHoursEnd.Value = Math.Clamp(_draft.QuietHoursEnd, 0, 23);
+            _codexPath.Text = _draft.CodexExecutable;
+            _agyPath.Text = _draft.AgyExecutable;
+
+            _enableCodex.Checked = _draft.EnableCodex;
+            _showActivityPanel.Checked = _draft.ShowActivityPanel;
+            _enableAntigravity.Checked = _draft.EnableAntigravity;
+            _showAgyGemini.Checked = _draft.ShowAntigravityGemini;
+            _showAgyClaude.Checked = _draft.ShowAntigravityClaude;
+            _enableClaudeCode.Checked = _draft.EnableClaudeCode;
+            _enableSystemMetrics.Checked = _draft.EnableSystemMetrics;
+            _layoutMode.SelectedIndex = Math.Clamp((int)_draft.LayoutMode, 0, 1);
+            _percentageMode.SelectedIndex = _draft.PercentageMode == PercentageMode.Remaining ? 0 : 1;
+            _resetTimeDisplayMode.SelectedIndex = Math.Clamp((int)_draft.ResetTimeDisplayMode, 0, 3);
+            _globalPresentation.SelectedIndex = _draft.GlobalPresentation switch
+            {
+                MetricPresentation.PercentOnly => 1,
+                MetricPresentation.BarOnly => 2,
+                _ => 0
+            };
+
+            _codexPalette.SelectedIndex = PaletteIndex(_draft.CodexPalette);
+            _compactBarStyle.SelectedIndex = StyleIndex(_draft.CompactBarStyle);
+            int scale = Math.Clamp(_draft.CompactBarScalePercent, 50, 200);
+            _compactBarScale.Value = scale;
+            _compactBarScaleSlider.Value = scale;
+            _transparentBg.Checked = _draft.TransparentBackground;
+
+            UpdateDependentControls();
+            RefreshOrderList();
+            RefreshMetricColorVisibility();
+            foreach (Action refresh in _refreshDraftEditors)
+                refresh();
+        }
+        finally
+        {
+            _loadingControls = false;
+        }
+    }
+
+    private void WireEvents(Button save)
+    {
+        save.Click += (_, _) => SaveAndClose();
+        _previewTimer.Tick += (_, _) => FlushPreview();
+        _language.SelectedIndexChanged += (_, _) => ChangeLanguage();
+
+        _showCompactBar.CheckedChanged += (_, _) => { if (!_loadingControls) { _draft.ShowCompactBar = _showCompactBar.Checked; RaisePreview(); } };
+        _quotaNotifications.CheckedChanged += (_, _) => UpdateDependentControls();
+        _quietHours.CheckedChanged += (_, _) => UpdateDependentControls();
+
+        _enableCodex.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableCodex = _enableCodex.Checked);
+        _showActivityPanel.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.ShowActivityPanel = _showActivityPanel.Checked);
+        _enableAntigravity.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableAntigravity = _enableAntigravity.Checked);
+        _showAgyGemini.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.ShowAntigravityGemini = _showAgyGemini.Checked);
+        _showAgyClaude.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.ShowAntigravityClaude = _showAgyClaude.Checked);
+        _enableClaudeCode.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableClaudeCode = _enableClaudeCode.Checked);
+        _enableSystemMetrics.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableSystemMetrics = _enableSystemMetrics.Checked);
+
+        _layoutMode.SelectedIndexChanged += (_, _) =>
+        {
+            if (_loadingControls || _updatingLanguage || _layoutMode.SelectedIndex < 0) return;
+            _draft.LayoutMode = (BarLayoutMode)Math.Clamp(_layoutMode.SelectedIndex, 0, 1);
+            RefreshOrderList();
             RaisePreview();
         };
-        _quotaNotifications.CheckedChanged += (_, _) => UpdateQuietHoursControls();
-        _quietHours.CheckedChanged += (_, _) => UpdateQuietHoursControls();
-        _compactBarStyle.SelectedIndexChanged += (_, _) =>
-        {
-            if (_loadingControls || _updatingLanguage || _compactBarStyle.SelectedIndex < 0)
-                return;
-            _draft.CompactBarStyle = StyleValues[_compactBarStyle.SelectedIndex];
-            _draft.NormalizeActivityPanel();
-            RefreshControlsFromDraft();
-            RaisePreview();
-        };
-        _codexPalette.SelectedIndexChanged += (_, _) =>
-        {
-            if (_loadingControls || _updatingLanguage || _codexPalette.SelectedIndex < 0)
-                return;
-            CodexPalette palette = PaletteValues[_codexPalette.SelectedIndex];
-            ThemeVariant variant = CompactBarPaletteCatalog.Supports(palette, _draft.ThemeVariant)
-                ? _draft.ThemeVariant
-                : CompactBarPaletteCatalog.DefaultVariant(palette);
-            ApplyColorTheme(palette, variant);
-            RefreshControlsFromDraft();
-            RaisePreview();
-        };
-        _themeVariant.SelectedIndexChanged += (_, _) =>
-        {
-            if (_loadingControls || _updatingLanguage || _themeVariant.SelectedIndex < 0)
-                return;
-            ApplyColorTheme(
-                _draft.CodexPalette,
-                _availableThemeValues[_themeVariant.SelectedIndex]);
-            RefreshControlsFromDraft();
-            RaisePreview();
-        };
-        _compactBarScale.ValueChanged += (_, _) => ChangeCompactBarScale((int)_compactBarScale.Value);
-        _compactBarScaleSlider.ValueChanged += (_, _) => ChangeCompactBarScale(_compactBarScaleSlider.Value);
         _percentageMode.SelectedIndexChanged += (_, _) =>
         {
-            if (_loadingControls || _updatingLanguage || _percentageMode.SelectedIndex < 0)
-                return;
-            _draft.PercentageMode = _percentageMode.SelectedIndex == 0
-                ? PercentageMode.Remaining
-                : PercentageMode.Used;
+            if (_loadingControls || _updatingLanguage || _percentageMode.SelectedIndex < 0) return;
+            _draft.PercentageMode = _percentageMode.SelectedIndex == 0 ? PercentageMode.Remaining : PercentageMode.Used;
             RaisePreview();
         };
         _resetTimeDisplayMode.SelectedIndexChanged += (_, _) =>
         {
-            if (_loadingControls || _updatingLanguage || _resetTimeDisplayMode.SelectedIndex < 0)
-                return;
+            if (_loadingControls || _updatingLanguage || _resetTimeDisplayMode.SelectedIndex < 0) return;
             _draft.ResetTimeDisplayMode = (ResetTimeDisplayMode)Math.Clamp(_resetTimeDisplayMode.SelectedIndex, 0, 3);
             RaisePreview();
         };
-        UpdateAboutText();
-        UpdateManagementControls();
-        ApplyWindowTheme();
-        _appearancePreview.RefreshPreview();
-        ResumeLayout(performLayout: false);
+        _globalPresentation.SelectedIndexChanged += (_, _) =>
+        {
+            if (_loadingControls || _updatingLanguage || _globalPresentation.SelectedIndex < 0) return;
+            _draft.GlobalPresentation = _globalPresentation.SelectedIndex switch
+            {
+                1 => MetricPresentation.PercentOnly,
+                2 => MetricPresentation.BarOnly,
+                _ => MetricPresentation.PercentAndBar
+            };
+            RaisePreview();
+        };
+
+        _compactBarStyle.SelectedIndexChanged += (_, _) =>
+        {
+            if (_loadingControls || _updatingLanguage || _compactBarStyle.SelectedIndex < 0) return;
+            _draft.CompactBarStyle = StyleValues[_compactBarStyle.SelectedIndex];
+            RaisePreview();
+        };
+        _codexPalette.SelectedIndexChanged += (_, _) =>
+        {
+            if (_loadingControls || _updatingLanguage || _codexPalette.SelectedIndex < 0) return;
+            CodexPalette palette = PaletteValues[_codexPalette.SelectedIndex];
+            ThemeVariant variant = CompactBarPaletteCatalog.Supports(palette, _draft.ThemeVariant)
+                ? _draft.ThemeVariant
+                : CompactBarPaletteCatalog.DefaultVariant(palette);
+            ApplyColorThemeDefaults(_draft, palette, variant);
+            LoadValuesFromDraft();
+            RaisePreview();
+        };
+        _compactBarScale.ValueChanged += (_, _) => ChangeCompactBarScale((int)_compactBarScale.Value);
+        _compactBarScaleSlider.ValueChanged += (_, _) => ChangeCompactBarScale(_compactBarScaleSlider.Value);
+        _transparentBg.CheckedChanged += (_, _) =>
+        {
+            if (_loadingControls) return;
+            _draft.TransparentBackground = _transparentBg.Checked;
+            if (!_draft.TransparentBackground && HexColor.ParseOrDefault(_draft.BackgroundColor, Color.Transparent).A < 20)
+                _draft.BackgroundColor = CompactBarTheme.DefaultBackground(_draft.CompactBarStyle, _draft.CodexPalette, _draft.ThemeVariant);
+            foreach (Action refresh in _refreshDraftEditors) refresh();
+            RaisePreview();
+        };
+
+        _repositoryLink.LinkClicked += (_, _) => OpenUrl("https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor");
+        _thanksLink.LinkClicked += (_, _) => OpenUrl("https://github.com/RHPLUSSEUNG/codex-usage-monitor");
+        _diagnosticsButton.Click += (_, _) => DiagnosticsRequested?.Invoke(this, EventArgs.Empty);
     }
+
+    private void OnSourceChanged(Action mutate)
+    {
+        if (_loadingControls) return;
+        mutate();
+        UpdateDependentControls();
+        RefreshOrderList();
+        RefreshMetricColorVisibility();
+        RaisePreview();
+    }
+
+    private void UpdateDependentControls()
+    {
+        _showActivityPanel.Enabled = _enableCodex.Checked;
+        _showAgyGemini.Enabled = _enableAntigravity.Checked;
+        _showAgyClaude.Enabled = _enableAntigravity.Checked;
+
+        _quietHours.Enabled = _quotaNotifications.Checked;
+        _fiveHourNotificationPercent.Enabled = _quotaNotifications.Checked;
+        _weeklyNotificationPercent.Enabled = _quotaNotifications.Checked;
+        bool hoursEnabled = _quotaNotifications.Checked && _quietHours.Checked;
+        _quietHoursStart.Enabled = hoursEnabled;
+        _quietHoursEnd.Enabled = hoursEnabled;
+    }
+
+    private void RefreshOrderList()
+    {
+        bool zh = _displayLanguage is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional;
+        if (_draft.LayoutMode == BarLayoutMode.TwoRowGrouped)
+        {
+            var entries = new List<OrderEntry>();
+            foreach (DisplayGroupId group in AppSettings.NormalizeGroupOrder(_draft.GroupOrder))
+            {
+                if (!_draft.IsGroupEnabled(group)) continue;
+                entries.Add(group switch
+                {
+                    DisplayGroupId.Codex => new(group, "ChatGPT (Codex CLI)", CompactBarRenderer.ProviderKind.ChatGpt, HexColor.ParseOrDefault(_draft.FiveHour.FillColor, Color.MediumAquamarine)),
+                    DisplayGroupId.Gemini => new(group, "Gemini (Antigravity)", CompactBarRenderer.ProviderKind.Gemini, HexColor.ParseOrDefault(_draft.GeminiFiveHour.FillColor, Color.CornflowerBlue)),
+                    DisplayGroupId.Claude => new(group, "Claude (Antigravity)", CompactBarRenderer.ProviderKind.Claude, HexColor.ParseOrDefault(_draft.ClaudeFiveHour.FillColor, Color.Coral)),
+                    DisplayGroupId.ClaudeCode => new(group, "Claude Code", CompactBarRenderer.ProviderKind.ClaudeCode, HexColor.ParseOrDefault(_draft.ClaudeCodeFiveHour.FillColor, Color.MediumOrchid)),
+                    _ => new(group, zh ? "系统资源 (CPU / RAM)" : "System (CPU / RAM)", CompactBarRenderer.ProviderKind.System, HexColor.ParseOrDefault(_draft.Cpu.FillColor, Color.MediumSeaGreen))
+                });
+            }
+            _orderList.SetItems(entries);
+        }
+        else
+        {
+            var entries = new List<OrderEntry>();
+            foreach (DisplayItemId item in AppSettings.NormalizeItemOrder(_draft.ItemOrder))
+            {
+                if (!_draft.IsItemEnabled(item)) continue;
+                entries.Add(new(item, ItemDisplayName(item), ItemProvider(item),
+                    HexColor.ParseOrDefault(_draft.MetricFor(item).FillColor, Color.CornflowerBlue)));
+            }
+            _orderList.SetItems(entries);
+        }
+    }
+
+    private void OnOrderListChanged(IReadOnlyList<object> orderedVisibleKeys)
+    {
+        if (_draft.LayoutMode == BarLayoutMode.TwoRowGrouped)
+        {
+            var visible = orderedVisibleKeys.OfType<DisplayGroupId>().ToList();
+            var hidden = AppSettings.NormalizeGroupOrder(_draft.GroupOrder).Where(g => !visible.Contains(g));
+            _draft.GroupOrder = visible.Concat(hidden).ToArray();
+        }
+        else
+        {
+            var visible = orderedVisibleKeys.OfType<DisplayItemId>().ToList();
+            var hidden = AppSettings.NormalizeItemOrder(_draft.ItemOrder).Where(i => !visible.Contains(i));
+            _draft.ItemOrder = visible.Concat(hidden).ToArray();
+        }
+        RaisePreview();
+    }
+
+    private void RefreshMetricColorVisibility()
+    {
+        foreach (var (item, row) in _metricColorRows)
+            row.Visible = _draft.IsItemEnabled(item);
+    }
+
+    private void SaveAndClose()
+    {
+        foreach (SettingsNumericUpDown numeric in new[]
+        {
+            _fiveHourNotificationPercent, _weeklyNotificationPercent, _compactBarScale,
+            _refreshSeconds, _quietHoursStart, _quietHoursEnd
+        })
+            numeric.CommitPendingEdit();
+
+        _draft.ShowCompactBar = _showCompactBar.Checked;
+        _draft.StartWithWindows = _startWithWindows.Checked;
+        _draft.Language = (AppLanguage)Math.Max(0, _language.SelectedIndex);
+        _draft.RefreshIntervalSeconds = (int)_refreshSeconds.Value;
+        _draft.EnableQuotaNotifications = _quotaNotifications.Checked;
+        _draft.FiveHourNotificationPercent = (int)_fiveHourNotificationPercent.Value;
+        _draft.WeeklyNotificationPercent = (int)_weeklyNotificationPercent.Value;
+        _draft.QuotaNotificationPercent = _draft.FiveHourNotificationPercent;
+        _draft.QuietHoursEnabled = _quietHours.Checked;
+        _draft.QuietHoursStart = (int)_quietHoursStart.Value;
+        _draft.QuietHoursEnd = (int)_quietHoursEnd.Value;
+        _draft.CodexExecutable = string.IsNullOrWhiteSpace(_codexPath.Text) ? "codex" : _codexPath.Text.Trim();
+        _draft.AgyExecutable = string.IsNullOrWhiteSpace(_agyPath.Text) ? "agy" : _agyPath.Text.Trim();
+        _draft.CompactBarScalePercent = (int)_compactBarScale.Value;
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    private void ChangeLanguage()
+    {
+        if (_updatingLanguage || _loadingControls || _language.SelectedIndex < 0) return;
+        _draft.Language = (AppLanguage)_language.SelectedIndex;
+        _displayLanguage = _draft.Language;
+        ApplyLanguage();
+    }
+
+    private void ApplyLanguage()
+    {
+        _updatingLanguage = true;
+        try
+        {
+            Text = L("AI Usage Monitor 设置", "AI Usage Monitor Settings");
+            _generalTab.Text = T("GeneralTab");
+            _displayTab.Text = L("显示", "Display");
+            _appearanceTab.Text = T("AppearanceTab");
+            _aboutTab.Text = T("AboutTab");
+            ApplyLocalizedText(this);
+
+            ReplaceItems(_layoutMode, LayoutModeNames());
+            ReplaceItems(_percentageMode, T("RemainingPercent"), T("UsedPercent"));
+            ReplaceItems(_resetTimeDisplayMode, ResetTimeDisplayModeNames());
+            ReplaceItems(_globalPresentation, T("PercentAndBar"), T("PercentOnly"), T("BarOnly"));
+            ReplaceItems(_compactBarStyle, StyleNames());
+            ReplaceItems(_codexPalette, PaletteNames());
+
+            foreach (Action update in _colorButtonUpdates) update();
+            UpdateAboutText();
+            RefreshOrderList();
+            foreach (var card in _modeCards) card.Invalidate();
+            _tabs.Invalidate();
+        }
+        finally
+        {
+            _updatingLanguage = false;
+        }
+    }
+
+    private void UpdateAboutText()
+    {
+        _aboutDescription.Text = L(
+            "轻量级 Windows 多平台 AI 额度与系统监控悬浮条，支持 Codex (ChatGPT)、Antigravity (Gemini / Claude)、Claude Code 及 CPU / 内存监控。",
+            "A lightweight Windows floating monitor for Codex (ChatGPT), Antigravity (Gemini / Claude), Claude Code, and CPU/RAM usage.");
+        _versionLabel.Text = Localization.Format(_displayLanguage, "VersionLabel", UpdateService.CurrentVersion.ToString(3));
+        _authorLabel.Text = Localization.Format(_displayLanguage, "AuthorLabel", "jialin");
+        _repositoryLink.Text = "GitHub: https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor";
+        _thanksLink.Text = L(
+            "致谢：基于 RHPLUSSEUNG/codex-usage-monitor 开源项目改造",
+            "Credits: Based on RHPLUSSEUNG/codex-usage-monitor");
+        _licenseLabel.Text = Localization.Format(_displayLanguage, "LicenseLabel", "MIT");
+        _diagnosticsButton.Text = T("CopyDiagnostics");
+    }
+
+    public void SetManagementState(bool checkingUpdate, bool installingUpdate, Version? availableUpdateVersion, bool canUninstall) { }
+
+    public void ShowManagementMessage(string localizationKey) => _managementStatus.Text = T(localizationKey);
+
+    internal void UpdatePreviewData(UsageSnapshot snapshot, SystemUsageSnapshot systemUsage)
+    {
+        _displayPreview.Snapshot = snapshot;
+        _displayPreview.SystemUsage = systemUsage;
+        _appearancePreview.Snapshot = snapshot;
+        _appearancePreview.SystemUsage = systemUsage;
+        if (Visible) RefreshAllPreviews();
+    }
+
+    internal void PrepareForFirstShow() { }
 
     protected override void OnLoad(EventArgs e)
     {
@@ -285,68 +621,23 @@ public sealed partial class SettingsForm : Form
         {
             SettingsNumericUpDown? numeric = new[]
             {
-                _fiveHourNotificationPercent,
-                _weeklyNotificationPercent,
-                _compactBarScale,
-                _refreshSeconds,
-                _quietHoursStart,
-                _quietHoursEnd
+                _fiveHourNotificationPercent, _weeklyNotificationPercent, _compactBarScale,
+                _refreshSeconds, _quietHoursStart, _quietHoursEnd
             }.FirstOrDefault(control => control.ContainsFocus);
-            if (numeric is not null)
-            {
-                numeric.CommitPendingEdit();
-                return true;
-            }
+            if (numeric is not null) { numeric.CommitPendingEdit(); return true; }
         }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    internal void PrepareForFirstShow()
-    {
-        if (IsDisposed || _displayTab is null)
-            return;
-
-        int selectedIndex = _tabs.SelectedIndex;
-        bool showInTaskbar = ShowInTaskbar;
-        double opacity = Opacity;
-        try
-        {
-            ShowInTaskbar = false;
-            Opacity = 0d;
-            Show();
-            _tabs.SelectedTab = _displayTab;
-            CreateControlTree(this);
-            _displayTab.PerformLayout();
-            _tabs.PerformLayout();
-            Update();
-            _tabs.SelectedIndex = selectedIndex;
-            Hide();
-        }
-        finally
-        {
-            if (Visible)
-                Hide();
-            Opacity = opacity;
-            ShowInTaskbar = showInTaskbar;
-        }
-    }
-
-    private static void CreateControlTree(Control root)
-    {
-        root.CreateControl();
-        foreach (Control child in root.Controls)
-            CreateControlTree(child);
-    }
-
-    private TabPage CreateTab(string localizationKey)
+    private TabPage CreateTab()
     {
         var tab = new TabPage { Padding = Padding.Empty, AutoScroll = false };
         tab.Controls.Add(new SettingsScrollHost { Dock = DockStyle.Fill });
-        SetLocalizationKey(tab, localizationKey);
+        tab.SizeChanged += (_, _) => ResizeAllTabs();
         return tab;
     }
 
-    private static FlowLayoutPanel CreateTabContent(TabPage tab, int rows)
+    private FlowLayoutPanel CreateTabContent(TabPage tab)
     {
         var content = new FlowLayoutPanel
         {
@@ -358,465 +649,242 @@ public sealed partial class SettingsForm : Form
             WrapContents = false
         };
         ((SettingsScrollHost)tab.Controls[0]).SetContent(content);
+        _tabContents.Add(content);
         return content;
     }
 
-    private GroupBox CreateNotificationGroup()
+    private FlowLayoutPanel CreateSection(FlowLayoutPanel parent, string titleKey)
     {
-        var group = new SettingsSection { AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(10) };
-        SetLocalizationKey(group, "NotificationsSection");
-        SetLocalizationKey(_quotaNotifications, "QuotaNotifications");
-        SetLocalizationKey(_quietHours, "QuietHours");
-        var content = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false
-        };
-        content.Controls.Add(_quotaNotifications);
-        var threshold = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 10, 0, 10) };
-        AddBehaviorRow(threshold, "FiveHourNotificationThreshold", _fiveHourNotificationPercent, 0);
-        AddBehaviorRow(threshold, "WeeklyNotificationThreshold", _weeklyNotificationPercent, 1);
-        content.Controls.Add(threshold);
-        var once = new Label { AutoSize = true, MaximumSize = new Size(600, 0) };
-        SetLocalizationKey(once, "NotificationOnce");
-        content.Controls.Add(once);
-        content.Controls.Add(_quietHours);
-        var hours = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Margin = new Padding(20, 2, 0, 0) };
-        AddBehaviorRow(hours, "QuietHoursStart", _quietHoursStart, 0);
-        AddBehaviorRow(hours, "QuietHoursEnd", _quietHoursEnd, 1);
-        content.Controls.Add(hours);
-        group.Controls.Add(content);
-        return group;
-    }
-
-    private Control CreateAdvancedGroup()
-    {
-        var content = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            Margin = new Padding(0, 4, 0, 0)
-        };
-        var toggle = new SettingsButton { AutoSize = true };
-        SetLocalizationKey(toggle, "ShowAdvancedSettings");
-        var advanced = new SettingsSection
+        var section = new SettingsSection
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            MinimumSize = new Size(500, 0),
-            Padding = new Padding(18, 44, 18, 18),
-            Visible = false
+            Padding = new Padding(18, 12, 18, 14),
+            Margin = new Padding(0, 0, 0, 12)
         };
-        SetLocalizationKey(advanced, "AdvancedSettings");
-        var fields = new FlowLayoutPanel
+        SetLocalizationKey(section, titleKey);
+        var rows = new FlowLayoutPanel
         {
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
-            Margin = Padding.Empty,
-            Location = new Point(18, 44)
+            Dock = DockStyle.Top
         };
-        var pathLabel = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 5) };
-        SetLocalizationKey(pathLabel, "CodexExecutable");
-        _codexPath.Margin = new Padding(0, 0, 0, 8);
-        var hint = new Label { AutoSize = true, MaximumSize = new Size(450, 0), Margin = new Padding(0, 0, 0, 12) };
-        SetLocalizationKey(hint, "CodexExecutableHint");
-        var agyLabel = new Label { AutoSize = true, Text = "Antigravity CLI (agy)", Margin = new Padding(0, 0, 0, 5) };
-        _agyPath.Margin = new Padding(0, 0, 0, 4);
-        fields.Controls.Add(pathLabel);
-        fields.Controls.Add(_codexPath);
-        fields.Controls.Add(hint);
-        fields.Controls.Add(agyLabel);
-        fields.Controls.Add(_agyPath);
-        advanced.Controls.Add(fields);
-        toggle.Click += (_, _) =>
-        {
-            advanced.Visible = !advanced.Visible;
-            SetLocalizationKey(toggle, advanced.Visible ? "HideAdvancedSettings" : "ShowAdvancedSettings");
-        };
-        content.Controls.Add(toggle);
-        content.Controls.Add(advanced);
-        return content;
+        section.Controls.Add(rows);
+        parent.Controls.Add(section);
+        _responsiveSections.Add(section);
+        return rows;
     }
 
-    private Control CreateScaleEditor()
+    private Control MakeRow(string labelKey, Control editor, int indent = 0)
     {
-        var row = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Margin = new Padding(0, 4, 0, 8)
-        };
-        var label = new Label { AutoSize = true, Width = 105, Anchor = AnchorStyles.Left };
-        SetLocalizationKey(label, "CompactBarScale");
-        _compactBarScaleSlider.AccessibleName = T("CompactBarScale");
-        _compactBarScale.AccessibleName = T("CompactBarScale");
-        var reset = new SettingsButton { AutoSize = true };
-        SetLocalizationKey(reset, "ResetTo100Percent");
-        reset.Click += (_, _) => ChangeCompactBarScale(100);
-        row.Controls.Add(label);
-        row.Controls.Add(_compactBarScaleSlider);
-        row.Controls.Add(_compactBarScale);
-        row.Controls.Add(reset);
-        return row;
-    }
-
-    private void AddBehaviorRow(TableLayoutPanel layout, string labelKey, Control control, int row)
-    {
+        var row = new SettingsRow { Width = 580 };
         var label = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
         SetLocalizationKey(label, labelKey);
-        layout.Controls.Add(label, 0, row);
-        layout.Controls.Add(control, 1, row);
-    }
-
-    private GroupBox CreateMetricGroup(string titleKey, MetricSettings metric)
-    {
-        var group = new SettingsSection { AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(18) };
-        SetLocalizationKey(group, titleKey);
-        var layout = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Dock = DockStyle.Top };
-        group.Controls.Add(layout);
-        var enabled = new SettingsToggle { Checked = metric.Enabled, AutoSize = true };
-        SetLocalizationKey(enabled, "Show");
-        var presentation = NewCombo();
-        presentation.Items.AddRange([T("PercentOnly"), T("BarOnly"), T("PercentAndBar")]);
-        _presentationCombos.Add(presentation);
-        presentation.SelectedIndex = metric.Presentation switch { MetricPresentation.PercentOnly => 0, MetricPresentation.BarOnly => 1, _ => 2 };
-        enabled.Text = "";
-        enabled.Tag = null;
-        enabled.AccessibleName = T("Show");
-        layout.Controls.Add(AppearanceRow("Show", enabled));
-        layout.Controls.Add(AppearanceRow("Presentation", presentation));
-        Control fillEditor = CreateColorButton("FillColor", () => metric.FillColor, value => metric.FillColor = value);
-        Control trackEditor = CreateColorButton("TrackColor", () => metric.TrackColor, value => metric.TrackColor = value);
-        Control labelEditor = CreateColorButton("LabelColor", () => string.IsNullOrEmpty(metric.LabelColor) ? metric.FillColor : metric.LabelColor, value => metric.LabelColor = value);
-        Control percentEditor = CreateColorButton("PercentColor", () => string.IsNullOrEmpty(metric.PercentColor) ? CompactBarPaletteCatalog.Get(_draft.CodexPalette, _draft.ThemeVariant).Foreground : metric.PercentColor, value => metric.PercentColor = value);
-        fillEditor.Tag = "metric-fill";
-        trackEditor.Tag = "metric-track";
-        labelEditor.Tag = "metric-label";
-        percentEditor.Tag = "metric-percent";
-        layout.Controls.AddRange([fillEditor, trackEditor, labelEditor, percentEditor]);
-        _refreshDraftEditors.Add(() =>
+        row.Controls.Add(label);
+        row.Controls.Add(editor);
+        editor.Margin = Padding.Empty;
+        void Arrange()
         {
-            enabled.Checked = metric.Enabled;
-            presentation.SelectedIndex = metric.Presentation switch
-            {
-                MetricPresentation.PercentOnly => 0,
-                MetricPresentation.BarOnly => 1,
-                _ => 2
-            };
-        });
-        enabled.CheckedChanged += (_, _) =>
-        {
-            if (_loadingControls)
-                return;
-            metric.Enabled = enabled.Checked;
-            RaisePreview();
-        };
-        presentation.SelectedIndexChanged += (_, _) =>
-        {
-            if (_updatingLanguage || _loadingControls)
-                return;
-            metric.Presentation = presentation.SelectedIndex switch
-            {
-                0 => MetricPresentation.PercentOnly,
-                1 => MetricPresentation.BarOnly,
-                _ => MetricPresentation.PercentAndBar
-            };
-            RaisePreview();
-        };
-        return group;
-    }
-
-    private GroupBox CreateBackgroundGroup()
-    {
-        var group = new SettingsSection { AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(18) };
-        SetLocalizationKey(group, "CompactBarBackground");
-        var content = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false
-        };
-        var transparent = new SettingsToggle { AutoSize = true, Checked = _draft.TransparentBackground };
-        SetLocalizationKey(transparent, "TransparentBackground");
-        transparent.CheckedChanged += (_, _) =>
-        {
-            if (_loadingControls)
-                return;
-            _draft.TransparentBackground = transparent.Checked;
-            if (!transparent.Checked && HexColor.ParseOrDefault(_draft.BackgroundColor, Color.Transparent).A == 0)
-                _draft.BackgroundColor = CompactBarTheme.DefaultBackground(
-                    _draft.CompactBarStyle, _draft.CodexPalette, _draft.ThemeVariant);
-            RefreshControlsFromDraft();
-            RaisePreview();
-        };
-        _refreshDraftEditors.Add(() => transparent.Checked = _draft.TransparentBackground);
-        content.Controls.Add(AppearanceRow("TransparentBackground", transparent));
-        content.Controls.Add(CreateColorButton("RectangleBackground", () => _draft.BackgroundColor, value => _draft.BackgroundColor = value));
-        var reset = new SettingsButton { AutoSize = true };
-        SetLocalizationKey(reset, "UseThemeBackground");
-        reset.Click += (_, _) =>
-        {
-            _draft.BackgroundColor = CompactBarTheme.DefaultBackground(
-                _draft.CompactBarStyle,
-                _draft.CodexPalette,
-                _draft.ThemeVariant);
-            _draft.TransparentBackground = false;
-            RefreshControlsFromDraft();
-            RaisePreview();
-        };
-        content.Controls.Add(AppearanceRow("UseThemeBackground", reset));
-        reset.Text = T("ResetAction");
-        group.Controls.Add(content);
-        return group;
-    }
-
-    private GroupBox CreateAboutGroup()
-    {
-        var group = new SettingsSection { AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(12) };
-        SetLocalizationKey(group, "About");
-        var layout = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false
-        };
-        var title = new Label
-        {
-            Text = "Codex Usage Monitor",
-            AutoSize = true,
-            Font = new Font(Font.FontFamily, 14f, FontStyle.Bold)
-        };
-        layout.Controls.Add(title);
-        layout.Controls.Add(_aboutDescription);
-        layout.Controls.Add(_versionLabel);
-        layout.Controls.Add(_authorLabel);
-        layout.Controls.Add(_repositoryLink);
-        layout.Controls.Add(_licenseLabel);
-        group.Controls.Add(layout);
-        return group;
-    }
-
-    private GroupBox CreateManagementGroup()
-    {
-        var group = new SettingsSection { AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(12) };
-        SetLocalizationKey(group, "ManagementActions");
-        var layout = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false
-        };
-        var buttons = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = true
-        };
-        buttons.Controls.Add(_diagnosticsButton);
-        buttons.Controls.Add(_updateButton);
-        buttons.Controls.Add(_cancelManagementButton);
-        layout.Controls.Add(buttons);
-        layout.Controls.Add(_managementProgress);
-        layout.Controls.Add(_managementStatus);
-        var danger = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            Margin = new Padding(0, 14, 0, 0)
-        };
-        var dangerLabel = new Label { AutoSize = true, Font = new Font(Font, FontStyle.Bold), ForeColor = Color.Firebrick };
-        SetLocalizationKey(dangerLabel, "DangerZone");
-        danger.Controls.Add(dangerLabel);
-        danger.Controls.Add(_uninstallButton);
-        layout.Controls.Add(danger);
-        group.Controls.Add(layout);
-        return group;
-    }
-
-    private GroupBox CreatePresetGroup()
-    {
-        var group = new SettingsSection { AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(10) };
-        SetLocalizationKey(group, "Presets");
-        var content = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, RowCount = 2, Dock = DockStyle.Top };
-        var actions = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Margin = Padding.Empty
-        };
-        var save = new SettingsButton { AutoSize = true };
-        SetLocalizationKey(_presetLoadButton, "LoadPreset");
-        SetLocalizationKey(save, "SavePreset");
-        _presetLoadButton.Click += (_, _) => LoadPreset(Math.Max(0, _presetSlot.SelectedIndex));
-        save.Click += (_, _) => SavePreset(Math.Max(0, _presetSlot.SelectedIndex));
-        _presetSlot.SelectedIndexChanged += (_, _) => RefreshPresetButtons();
-        actions.Controls.Add(_presetSlot);
-        actions.Controls.Add(_presetLoadButton);
-        actions.Controls.Add(save);
-        content.Controls.Add(actions, 0, 0);
-        content.Controls.Add(_presetStatus, 0, 1);
-        group.Controls.Add(content);
-        _refreshDraftEditors.Add(RefreshPresetButtons);
-
-        RefreshPresetButtons();
-        return group;
-    }
-
-    private Control CreateColorButton(string labelKey, Func<string> getter, Action<string> setter)
-    {
-        Color selected = HexColor.ParseOrDefault(getter(), Color.Gray);
-        var choose = new SettingsButton { Width = 155, Height = 30, UseVisualStyleBackColor = false, Tag = "color-swatch" };
-        void UpdateButton()
-        {
-            choose.BackColor = Color.FromArgb(255, selected.R, selected.G, selected.B);
-            double luminance = selected.R * 0.299 + selected.G * 0.587 + selected.B * 0.114;
-            choose.ForeColor = luminance >= 150d ? Color.Black : Color.White;
-            choose.Text = HexColor.Format(selected, includeAlpha: selected.A != 255);
-            choose.AccessibleName = $"{T(labelKey)}: {choose.Text}";
+            label.Location = new Point(indent, (row.Height - label.Height) / 2);
+            editor.Location = new Point(Math.Max(label.Right + 16, row.Width - editor.Width), (row.Height - editor.Height) / 2);
         }
-        _colorButtonLanguageUpdates.Add(UpdateButton);
-        _refreshDraftEditors.Add(() =>
-        {
-            selected = HexColor.ParseOrDefault(getter(), Color.Gray);
-            UpdateButton();
-        });
-        choose.Click += (_, _) =>
-        {
-            using var dialog = new ColorPickerDialog(selected, _displayLanguage);
-            Color original = selected;
-            dialog.SelectedColorChanged += (_, _) =>
-            {
-                selected = dialog.SelectedColor;
-                setter(HexColor.Format(selected, includeAlpha: true));
-                UpdateButton();
-                RaisePreview();
-            };
-            if (dialog.ShowDialog(this) != DialogResult.OK)
-            {
-                selected = original;
-                setter(HexColor.Format(selected, includeAlpha: true));
-                UpdateButton();
-                RaisePreview();
-                return;
-            }
-            selected = dialog.SelectedColor;
-            setter(HexColor.Format(selected, includeAlpha: true));
-            UpdateButton();
-            RaisePreview();
-        };
-        Control row = AppearanceRow(labelKey, choose);
-        UpdateButton();
+        row.SizeChanged += (_, _) => Arrange();
+        editor.SizeChanged += (_, _) => Arrange();
+        label.SizeChanged += (_, _) => Arrange();
+        Arrange();
+        _responsiveRows.Add(row);
         return row;
     }
 
-    private void SaveAndClose()
+    private void ResizeAllTabs()
     {
-        foreach (SettingsNumericUpDown numeric in new[]
-        {
-            _fiveHourNotificationPercent,
-            _weeklyNotificationPercent,
-            _compactBarScale,
-            _refreshSeconds,
-            _quietHoursStart,
-            _quietHoursEnd
-        })
-            numeric.CommitPendingEdit();
-        SyncGeneralControlsToDraft();
-        _draft.StartWithWindows = _startWithWindows.Checked;
-        _draft.Language = (AppLanguage)Math.Max(0, _language.SelectedIndex);
-        _draft.RefreshIntervalSeconds = (int)_refreshSeconds.Value;
-        _draft.EnableQuotaNotifications = _quotaNotifications.Checked;
-        _draft.FiveHourNotificationPercent = (int)_fiveHourNotificationPercent.Value;
-        _draft.WeeklyNotificationPercent = (int)_weeklyNotificationPercent.Value;
-        _draft.QuotaNotificationPercent = _draft.FiveHourNotificationPercent;
-        _draft.QuietHoursEnabled = _quietHours.Checked;
-        _draft.QuietHoursStart = (int)_quietHoursStart.Value;
-        _draft.QuietHoursEnd = (int)_quietHoursEnd.Value;
-        _draft.CodexExecutable = string.IsNullOrWhiteSpace(_codexPath.Text) ? "codex" : _codexPath.Text.Trim();
-        _draft.AgyExecutable = string.IsNullOrWhiteSpace(_agyPath.Text) ? "agy" : _agyPath.Text.Trim();
-        DialogResult = DialogResult.OK;
-        Close();
-    }
+        if (_tabs.SelectedTab is null) return;
+        int hostWidth = _tabs.SelectedTab.ClientSize.Width;
+        if (hostWidth < 200) return;
+        int available = Math.Max(360, hostWidth - 52);
+        int inner = Math.Max(320, available - 38);
 
-    private void ChangeLanguage()
-    {
-        if (_updatingLanguage || _language.SelectedIndex < 0)
-            return;
-        _draft.Language = (AppLanguage)_language.SelectedIndex;
-        _displayLanguage = _draft.Language;
-        ApplyLanguage();
-    }
-
-    private void ApplyLanguage()
-    {
-        _updatingLanguage = true;
-        List<Control> suspendedControls = SuspendLayoutTree(this);
-        try
+        foreach (SettingsRow row in _responsiveRows) row.Width = inner;
+        foreach (GroupBox section in _responsiveSections)
         {
-            Text = T("SettingsTitle");
-            ApplyLocalizedText(this);
-            ReplaceItems(_compactBarStyle, StyleNames());
-            ReplaceItems(_codexPalette, PaletteNames());
-            UpdateThemeVariantItems(_draft.CodexPalette, _draft.ThemeVariant);
-            ReplaceItems(_percentageMode, T("RemainingPercent"), T("UsedPercent"));
-            ReplaceItems(_resetTimeDisplayMode, ResetTimeDisplayModeNames());
-            ReplaceItems(_presetSlot, PresetNames());
-            foreach (SettingsComboBox presentation in _presentationCombos)
-                ReplaceItems(presentation, T("PercentOnly"), T("BarOnly"), T("PercentAndBar"));
-            foreach (Action update in _colorButtonLanguageUpdates)
-                update();
-            _compactBarScaleSlider.AccessibleName = T("CompactBarScale");
-            _compactBarScale.AccessibleName = T("CompactBarScale");
-            UpdateAboutText();
-            UpdateManagementControls();
+            section.MinimumSize = new Size(available, 0);
+            section.MaximumSize = new Size(available, 0);
+            section.Width = available;
+            if (section.Controls.Count > 0)
+            {
+                section.Controls[0].MaximumSize = new Size(inner, 0);
+                section.Controls[0].Width = inner;
+            }
         }
-        finally
+        if (_modesPanel is not null)
         {
-            ResumeLayoutTree(suspendedControls);
-            _updatingLanguage = false;
+            _modesPanel.Width = inner;
+            foreach (Button card in _modeCards) card.Width = Math.Max(80, inner / 3 - card.Margin.Horizontal);
         }
-        RefreshAppearanceLabels();
+        if (_displayPreview is not null) _displayPreview.Width = inner;
+        if (_appearancePreview is not null) _appearancePreview.Width = inner;
+        if (_orderList is not null) _orderList.Width = inner;
+        _aboutDescription.MaximumSize = new Size(inner, 0);
+        int textBoxW = Math.Clamp(inner - 210, 160, 420);
+        _codexPath.Width = textBoxW;
+        _agyPath.Width = textBoxW;
+
+        RefreshAllPreviews();
+        foreach (TabPage tab in _tabs.TabPages)
+        {
+            if (tab.Controls.Count > 0 && tab.Controls[0] is SettingsScrollHost scrollHost)
+                scrollHost.RefreshLayout();
+        }
     }
 
-    private static List<Control> SuspendLayoutTree(Control root)
+    private void RefreshAllPreviews()
     {
-        var controls = new List<Control>();
-        var pending = new Stack<Control>();
-        pending.Push(root);
-        while (pending.Count > 0)
-        {
-            Control control = pending.Pop();
-            control.SuspendLayout();
-            controls.Add(control);
-            foreach (Control child in control.Controls)
-                pending.Push(child);
-        }
-        return controls;
+        _displayPreview?.RefreshPreview();
+        _appearancePreview?.RefreshPreview();
     }
 
-    private static void ResumeLayoutTree(List<Control> controls, bool performLayout = true)
+    private void RaisePreview()
     {
-        for (int index = controls.Count - 1; index >= 0; index--)
-            controls[index].ResumeLayout(performLayout: false);
-        if (performLayout && controls.Count > 0)
-            controls[0].PerformLayout();
+        RefreshAppearance();
+        _pendingPreview = _draft.Copy();
+        if (!_previewTimer.Enabled) _previewTimer.Start();
+    }
+
+    private void FlushPreview()
+    {
+        _previewTimer.Stop();
+        AppSettings? preview = _pendingPreview;
+        _pendingPreview = null;
+        if (preview is not null) PreviewChanged?.Invoke(preview);
+    }
+
+    private void ChangeCompactBarScale(int value)
+    {
+        if (_loadingControls) return;
+        int scale = Math.Clamp(value, 50, 200);
+        _loadingControls = true;
+        try { _compactBarScale.Value = scale; _compactBarScaleSlider.Value = scale; }
+        finally { _loadingControls = false; }
+        _draft.CompactBarScalePercent = scale;
+        RaisePreview();
+    }
+
+    internal static void ApplyColorThemeDefaults(AppSettings settings, CodexPalette palette, ThemeVariant theme)
+    {
+        settings.CodexPalette = palette;
+        settings.ThemeVariant = theme;
+        settings.BackgroundColor = CompactBarTheme.DefaultBackground(settings.CompactBarStyle, palette, theme);
+        string fill = CompactBarTheme.DefaultFill(palette, theme);
+        string track = CompactBarTheme.DefaultTrack(palette, theme);
+        foreach (MetricSettings metric in settings.AllMetrics())
+        {
+            metric.LabelColor = "";
+            metric.PercentColor = "";
+            metric.ResetTimeColor = "";
+            metric.FillColor = fill;
+            metric.TrackColor = track;
+        }
+    }
+
+    internal static bool IsThemeDefaultBackground(string background, string themeDefault) =>
+        HexColor.TryParse(background, out Color backgroundColor)
+        && HexColor.TryParse(themeDefault, out Color defaultColor)
+        && backgroundColor.ToArgb() == defaultColor.ToArgb();
+
+    internal static void ScrollParent(Control control, MouseEventArgs e)
+    {
+        if (e is HandledMouseEventArgs handled) handled.Handled = true;
+        Control? current = control.Parent;
+        while (current is not null && current is not SettingsScrollHost) current = current.Parent;
+        if (current is SettingsScrollHost scrollHost)
+            scrollHost.ScrollBy(-Math.Sign(e.Delta) * Math.Max(1, SystemInformation.MouseWheelScrollLines) * 18);
+    }
+
+    private string L(string zhText, string enText) =>
+        _displayLanguage is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional ? zhText : enText;
+
+    private string T(string key) => key switch
+    {
+        "SystemSection" => L("系统", "System"),
+        "CliPathsSection" => L("CLI 路径", "CLI Paths"),
+        "AgyExecutable" => L("Antigravity CLI (agy)", "Antigravity CLI (agy)"),
+        "DataSourcesSection" => L("数据源与监控项", "Sources & Metrics"),
+        "SourceCodex" => L("Codex CLI（ChatGPT 5H / WK）", "Codex CLI (ChatGPT 5H / WK)"),
+        "SourceCodexActivity" => L("显示 Codex 活动状态圆点", "Show Codex activity dot"),
+        "SourceAntigravity" => L("Antigravity CLI（agy）", "Antigravity CLI (agy)"),
+        "SourceAgyGemini" => L("显示 Gemini（5H / WK）", "Show Gemini (5H / WK)"),
+        "SourceAgyClaude" => L("显示 Claude（5H / WK）", "Show Claude (5H / WK)"),
+        "SourceClaudeCode" => L("Claude Code（未安装可保持关闭）", "Claude Code (optional)"),
+        "SourceSystem" => L("系统资源（CPU / RAM）", "System resources (CPU / RAM)"),
+        "LayoutOptionsSection" => L("布局与展示", "Layout & Format"),
+        "LayoutModeLabel" => L("排列方式", "Layout mode"),
+        "OrderSection" => L("显示顺序", "Display order"),
+        "OrderHint" => L("按住条目上下拖动即可调整悬浮条从左到右的显示顺序：", "Drag rows to reorder items from left to right on the bar:"),
+        "ThemeAndScaleSection" => L("主题与缩放", "Theme & Scale"),
+        "BackgroundAndStyleSection" => L("背景与样式", "Background & Style"),
+        "MetricColorsSection" => L("各项目进度条颜色", "Bar Colors"),
+        "Color_CodexFiveHour" => "ChatGPT · 5H",
+        "Color_CodexWeekly" => "ChatGPT · WK",
+        "Color_GeminiFiveHour" => "Gemini · 5H",
+        "Color_GeminiWeekly" => "Gemini · WK",
+        "Color_ClaudeFiveHour" => "Claude · 5H",
+        "Color_ClaudeWeekly" => "Claude · WK",
+        "Color_ClaudeCodeFiveHour" => "Claude Code · 5H",
+        "Color_ClaudeCodeWeekly" => "Claude Code · WK",
+        "Color_Cpu" => "CPU",
+        "Color_Ram" => "RAM",
+        _ => Localization.Text(_displayLanguage, key)
+    };
+
+    private string ItemDisplayName(DisplayItemId item) => item switch
+    {
+        DisplayItemId.CodexFiveHour => "ChatGPT · 5H",
+        DisplayItemId.CodexWeekly => "ChatGPT · WK",
+        DisplayItemId.GeminiFiveHour => "Gemini · 5H",
+        DisplayItemId.GeminiWeekly => "Gemini · WK",
+        DisplayItemId.ClaudeFiveHour => "Claude · 5H",
+        DisplayItemId.ClaudeWeekly => "Claude · WK",
+        DisplayItemId.ClaudeCodeFiveHour => "Claude Code · 5H",
+        DisplayItemId.ClaudeCodeWeekly => "Claude Code · WK",
+        DisplayItemId.Cpu => "CPU",
+        _ => "RAM"
+    };
+
+    private static CompactBarRenderer.ProviderKind ItemProvider(DisplayItemId item) => item switch
+    {
+        DisplayItemId.CodexFiveHour or DisplayItemId.CodexWeekly => CompactBarRenderer.ProviderKind.ChatGpt,
+        DisplayItemId.GeminiFiveHour or DisplayItemId.GeminiWeekly => CompactBarRenderer.ProviderKind.Gemini,
+        DisplayItemId.ClaudeFiveHour or DisplayItemId.ClaudeWeekly => CompactBarRenderer.ProviderKind.Claude,
+        DisplayItemId.ClaudeCodeFiveHour or DisplayItemId.ClaudeCodeWeekly => CompactBarRenderer.ProviderKind.ClaudeCode,
+        _ => CompactBarRenderer.ProviderKind.System
+    };
+
+    private string[] LayoutModeNames() =>
+        [L("双行分组（两两一列）", "Two-row grouped"), L("单行展开（逐个排开）", "Single-row flat")];
+
+    private string[] ResetTimeDisplayModeNames() =>
+        [L("全部显示", "Show all"), L("仅显示 ChatGPT", "ChatGPT only"), L("仅显示 Antigravity", "Antigravity only"), L("不显示（显示 5H/WK）", "Hide (show 5H/WK)")];
+
+    private string[] StyleNames() =>
+        [L("经典极简", "Classic"), T("LabelBoxStyle"), T("NeonGlowStyle"), T("GradientStyle")];
+
+    private string[] PaletteNames() =>
+        PaletteValues.Select(CompactBarPaletteCatalog.DisplayName).ToArray();
+
+    private void SetLocalizationKey(Control control, string key)
+    {
+        control.Tag = key;
+        control.Text = T(key);
+        control.AccessibleName = control.Text;
     }
 
     private void ApplyLocalizedText(Control parent)
     {
         foreach (Control control in parent.Controls)
         {
-            if (control.Tag is string key)
+            if (control.Tag is string key && key != "color-swatch")
             {
                 control.Text = T(key);
                 control.AccessibleName = control.Text;
@@ -835,330 +903,9 @@ public sealed partial class SettingsForm : Form
         combo.EndUpdate();
     }
 
-    private void SetLocalizationKey(Control control, string key)
-    {
-        control.Tag = key;
-        control.Text = T(key);
-        control.AccessibleName = control.Text;
-    }
-
-    private string T(string key) => Localization.Text(_displayLanguage, key);
-
-    public void SetManagementState(
-        bool checkingUpdate,
-        bool installingUpdate,
-        Version? availableUpdateVersion,
-        bool canUninstall)
-    {
-        _checkingUpdate = checkingUpdate;
-        _installingUpdate = installingUpdate;
-        _availableUpdateVersion = availableUpdateVersion;
-        _canUninstall = canUninstall;
-        UpdateManagementControls();
-    }
-
-    public void ShowManagementMessage(string localizationKey)
-    {
-        _managementStatus.Text = T(localizationKey);
-    }
-
-    private void UpdateAboutText()
-    {
-        _aboutDescription.Text = T("AboutDescription");
-        _versionLabel.Text = Localization.Format(
-            _displayLanguage,
-            "VersionLabel",
-            UpdateService.CurrentVersion.ToString(3));
-        _authorLabel.Text = Localization.Format(_displayLanguage, "AuthorLabel", "RHPLUSSEUNG");
-        _repositoryLink.Text = T("Repository");
-        _licenseLabel.Text = Localization.Format(_displayLanguage, "LicenseLabel", "MIT");
-    }
-
-    private void UpdateManagementControls()
-    {
-        _diagnosticsButton.Text = T("CopyDiagnostics");
-        _diagnosticsButton.AccessibleName = _diagnosticsButton.Text;
-        _diagnosticsButton.Enabled = !_installingUpdate;
-        _updateButton.Enabled = !_checkingUpdate && !_installingUpdate;
-        _updateButton.Text = _installingUpdate
-            ? T("DownloadingUpdate")
-            : _checkingUpdate
-                ? T("CheckingForUpdates")
-                : _availableUpdateVersion is null
-                    ? T("CheckForUpdates")
-                    : Localization.Format(
-                        _displayLanguage,
-                        "UpdateToVersion",
-                        _availableUpdateVersion.ToString(3));
-        _updateButton.AccessibleName = _updateButton.Text;
-        _cancelManagementButton.Text = T("CancelOperation");
-        _cancelManagementButton.AccessibleName = _cancelManagementButton.Text;
-        _cancelManagementButton.Visible = _checkingUpdate || _installingUpdate;
-        _cancelManagementButton.Enabled = _cancelManagementButton.Visible;
-        _uninstallButton.Text = T("Uninstall");
-        _uninstallButton.AccessibleName = _uninstallButton.Text;
-        _uninstallButton.Enabled = !_installingUpdate && _canUninstall;
-        _managementProgress.Visible = _checkingUpdate || _installingUpdate;
-        _managementProgress.AccessibleName = T("UpdateProgress");
-        _managementStatus.Text = _availableUpdateVersion is null
-            ? Localization.Format(
-                _displayLanguage,
-                "CurrentVersionLabel",
-                UpdateService.CurrentVersion.ToString(3))
-            : Localization.Format(
-                _displayLanguage,
-                "UpdateAvailableInline",
-                _availableUpdateVersion.ToString(3));
-    }
-
-    private static void OpenUrl(string url)
-    {
-        try
-        {
-            _ = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch
-        {
-            // The repository URL remains visible and can still be copied.
-        }
-    }
-
-    private void SavePreset(int slot)
-    {
-        SyncGeneralControlsToDraft();
-        CompactBarPreset preset = CompactBarPreset.Capture(_draft);
-        SetPreset(slot, preset);
-        RefreshPresetButtons();
-        PresetSaved?.Invoke(slot, preset.Copy());
-        _presetStatus.Text = Localization.Format(_displayLanguage, "PresetSavedInline", slot + 1);
-        _presetStatus.Visible = true;
-    }
-
-    private void LoadPreset(int slot)
-    {
-        CompactBarPreset? preset = GetPreset(slot);
-        if (preset is null)
-            return;
-        preset.ApplyTo(_draft);
-        RefreshControlsFromDraft();
-        RaisePreview();
-        _presetStatus.Text = Localization.Format(_displayLanguage, "PresetLoadedInline", slot + 1);
-        _presetStatus.Visible = true;
-    }
-
-    private CompactBarPreset? GetPreset(int slot) => slot switch
-    {
-        0 => _draft.Preset1,
-        1 => _draft.Preset2,
-        _ => _draft.Preset3
-    };
-
-    private void SetPreset(int slot, CompactBarPreset preset)
-    {
-        if (slot == 0)
-            _draft.Preset1 = preset;
-        else if (slot == 1)
-            _draft.Preset2 = preset;
-        else
-            _draft.Preset3 = preset;
-    }
-
-    private void RefreshPresetButtons()
-    {
-        _presetLoadButton.Enabled = GetPreset(Math.Max(0, _presetSlot.SelectedIndex)) is not null;
-    }
-
-    private void RefreshControlsFromDraft()
-    {
-        _loadingControls = true;
-        try
-        {
-            _showCompactBar.Checked = _draft.ShowCompactBar;
-            _compactBarStyle.SelectedIndex = StyleIndex(_draft.CompactBarStyle);
-            _codexPalette.SelectedIndex = PaletteIndex(_draft.CodexPalette);
-            UpdateThemeVariantItems(_draft.CodexPalette, _draft.ThemeVariant);
-            _themeVariant.SelectedIndex = ThemeIndex(_draft.ThemeVariant);
-            int scale = Math.Clamp(_draft.CompactBarScalePercent, 50, 200);
-            _compactBarScale.Value = scale;
-            _compactBarScaleSlider.Value = scale;
-            _percentageMode.SelectedIndex = _draft.PercentageMode == PercentageMode.Remaining ? 0 : 1;
-            _resetTimeDisplayMode.SelectedIndex = Math.Clamp((int)_draft.ResetTimeDisplayMode, 0, 3);
-            foreach (Action refresh in _refreshDraftEditors)
-                refresh();
-        }
-        finally
-        {
-            _loadingControls = false;
-        }
-    }
-
-    private void SyncGeneralControlsToDraft()
-    {
-        _draft.ShowCompactBar = _showCompactBar.Checked;
-        if (_compactBarStyle.SelectedIndex >= 0)
-            _draft.CompactBarStyle = StyleValues[_compactBarStyle.SelectedIndex];
-        if (_codexPalette.SelectedIndex >= 0)
-            _draft.CodexPalette = PaletteValues[_codexPalette.SelectedIndex];
-        _draft.ThemeVariant = _themeVariant.SelectedIndex >= 0
-            ? _availableThemeValues[_themeVariant.SelectedIndex]
-            : CompactBarPaletteCatalog.DefaultVariant(_draft.CodexPalette);
-        _draft.CompactBarScalePercent = (int)_compactBarScale.Value;
-        _draft.PercentageMode = _percentageMode.SelectedIndex == 0
-            ? PercentageMode.Remaining
-            : PercentageMode.Used;
-        if (_resetTimeDisplayMode.SelectedIndex >= 0)
-            _draft.ResetTimeDisplayMode = (ResetTimeDisplayMode)Math.Clamp(_resetTimeDisplayMode.SelectedIndex, 0, 3);
-    }
-
-    private void ApplyColorTheme(CodexPalette palette, ThemeVariant theme)
-    {
-        ApplyColorThemeDefaults(_draft, palette, theme);
-    }
-
-    internal static void ApplyColorThemeDefaults(
-        AppSettings settings,
-        CodexPalette palette,
-        ThemeVariant theme)
-    {
-        settings.CodexPalette = palette;
-        settings.ThemeVariant = theme;
-        settings.BackgroundColor = CompactBarTheme.DefaultBackground(
-            settings.CompactBarStyle,
-            palette,
-            theme);
-        string fill = CompactBarTheme.DefaultFill(palette, theme);
-        string track = CompactBarTheme.DefaultTrack(palette, theme);
-        foreach (PanelId id in AppSettings.MetricPanelIds)
-        {
-            MetricSettings metric = settings.Metric(id);
-            metric.LabelColor = "";
-            metric.PercentColor = "";
-            metric.ResetTimeColor = "";
-            metric.FillColor = fill;
-            metric.TrackColor = track;
-        }
-    }
-
-    internal static bool IsThemeDefaultBackground(string background, string themeDefault) =>
-        HexColor.TryParse(background, out Color backgroundColor)
-        && HexColor.TryParse(themeDefault, out Color defaultColor)
-        && backgroundColor.ToArgb() == defaultColor.ToArgb();
-
-    private void ChangeCompactBarScale(int value)
-    {
-        if (_loadingControls)
-            return;
-        int scale = Math.Clamp(value, 50, 200);
-        _loadingControls = true;
-        try
-        {
-            _compactBarScale.Value = scale;
-            _compactBarScaleSlider.Value = scale;
-        }
-        finally
-        {
-            _loadingControls = false;
-        }
-        _draft.CompactBarScalePercent = scale;
-        RaisePreview();
-    }
-
-    private void UpdateQuietHoursControls()
-    {
-        _quietHours.Enabled = _quotaNotifications.Checked;
-        _fiveHourNotificationPercent.Enabled = _quotaNotifications.Checked;
-        _weeklyNotificationPercent.Enabled = _quotaNotifications.Checked;
-        bool hoursEnabled = _quotaNotifications.Checked && _quietHours.Checked;
-        _quietHoursStart.Enabled = hoursEnabled;
-        _quietHoursEnd.Enabled = hoursEnabled;
-    }
-
-    internal static void ScrollParent(Control control, MouseEventArgs e)
-    {
-        if (e is HandledMouseEventArgs handled)
-            handled.Handled = true;
-
-        Control? current = control.Parent;
-        while (current is not null && current is not SettingsScrollHost)
-            current = current.Parent;
-        if (current is not SettingsScrollHost scrollHost)
-            return;
-
-        int lines = Math.Max(1, SystemInformation.MouseWheelScrollLines);
-        scrollHost.ScrollBy(-Math.Sign(e.Delta) * lines * 18);
-    }
-
-    private static void HideHorizontalScroll(TabPage? tab)
-    {
-        if (tab?.Controls.Count > 0 && tab.Controls[0] is SettingsScrollHost host)
-            host.RefreshLayout();
-    }
-
-    private void RaisePreview()
-    {
-        RefreshAppearance();
-        _pendingPreview = _draft.Copy();
-        if (!_previewTimer.Enabled)
-            _previewTimer.Start();
-    }
-
-    private void FlushPreview()
-    {
-        _previewTimer.Stop();
-        AppSettings? preview = _pendingPreview;
-        _pendingPreview = null;
-        if (preview is not null)
-            PreviewChanged?.Invoke(preview);
-    }
-
-    private string[] StyleNames() =>
-    [
-        T("LightStyle"),
-        T("LabelBoxStyle"),
-        T("NeonGlowStyle"),
-        T("CompactRowsStyle"),
-        T("GradientStyle"),
-        T("MinimalIconsStyle")
-    ];
-
-    private string[] PaletteNames() =>
-        PaletteValues.Select(CompactBarPaletteCatalog.DisplayName).ToArray();
-
-    private string[] PresetNames() =>
-        [T("Preset1"), T("Preset2"), T("Preset3")];
-
-    private string[] ResetTimeDisplayModeNames() => _displayLanguage switch
-    {
-        AppLanguage.ChineseSimplified => ["全部显示 (三家)", "仅显示 ChatGPT", "仅显示 Antigravity", "不显示"],
-        AppLanguage.ChineseTraditional => ["全部顯示 (三家)", "僅顯示 ChatGPT", "僅顯示 Antigravity", "不顯示"],
-        AppLanguage.Japanese => ["すべて表示", "ChatGPT のみ", "Antigravity のみ", "非表示"],
-        AppLanguage.Korean => ["모두 표시", "ChatGPT만", "Antigravity만", "숨김"],
-        _ => ["Show all", "ChatGPT only", "Antigravity only", "Hide all"]
-    };
-
-    private string[] ThemeNames(CodexPalette palette) =>
-        CompactBarPaletteCatalog.Variants(palette)
-            .Select(variant => variant == ThemeVariant.Light ? T("LightTheme") : T("DarkTheme"))
-            .ToArray();
-
-    private void UpdateThemeVariantItems(CodexPalette palette, ThemeVariant selected)
-    {
-        _availableThemeValues = CompactBarPaletteCatalog.Variants(palette);
-        ReplaceItems(_themeVariant, ThemeNames(palette));
-        ThemeVariant normalized = CompactBarPaletteCatalog.NormalizeVariant(selected);
-        int index = Array.IndexOf(_availableThemeValues, normalized);
-        _themeVariant.SelectedIndex = index >= 0 ? index : 0;
-    }
-
     private static int StyleIndex(CompactBarStyle style)
     {
         int index = Array.IndexOf(StyleValues, AppSettings.NormalizeStyle(style));
-        return index < 0 ? 0 : index;
-    }
-
-    private int ThemeIndex(ThemeVariant theme)
-    {
-        int index = Array.IndexOf(_availableThemeValues, CompactBarPaletteCatalog.NormalizeVariant(theme));
         return index < 0 ? 0 : index;
     }
 
@@ -1168,6 +915,11 @@ public sealed partial class SettingsForm : Form
         return index < 0 ? Array.IndexOf(PaletteValues, CodexPalette.Codex) : index;
     }
 
-    private static SettingsComboBox NewCombo() => new() { Width = 170 };
+    private static SettingsComboBox NewCombo(int width = 180) => new() { Width = width };
 
+    private static void OpenUrl(string url)
+    {
+        try { _ = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch { }
+    }
 }

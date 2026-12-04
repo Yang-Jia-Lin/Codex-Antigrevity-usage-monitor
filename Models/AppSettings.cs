@@ -35,11 +35,40 @@ internal sealed class PanelIdJsonConverter : JsonConverter<PanelId>
                 return parsed;
         }
 
-        throw new JsonException($"Invalid PanelId value.");
+        throw new JsonException("Invalid PanelId value.");
     }
 
     public override void Write(Utf8JsonWriter writer, PanelId value, JsonSerializerOptions options) =>
         writer.WriteStringValue(value.ToString());
+}
+
+public enum BarLayoutMode
+{
+    TwoRowGrouped = 0,
+    SingleRowFlat = 1
+}
+
+public enum DisplayGroupId
+{
+    Codex = 0,
+    Gemini = 1,
+    Claude = 2,
+    ClaudeCode = 3,
+    System = 4
+}
+
+public enum DisplayItemId
+{
+    CodexFiveHour = 0,
+    CodexWeekly = 1,
+    GeminiFiveHour = 2,
+    GeminiWeekly = 3,
+    ClaudeFiveHour = 4,
+    ClaudeWeekly = 5,
+    ClaudeCodeFiveHour = 6,
+    ClaudeCodeWeekly = 7,
+    Cpu = 8,
+    Ram = 9
 }
 
 public enum MetricPresentation
@@ -82,8 +111,6 @@ public enum ThemeVariant
 {
     Dark = 0,
     Light = 1,
-    // Kept for settings.json compatibility. SettingsStore migrates these to
-    // CodexPalette + Dark/Light.
     CodexDark = 2,
     CodexLight = 3
 }
@@ -168,33 +195,6 @@ public sealed class CompactBarPreset
     public MetricSettings ClaudeFiveHour { get; set; } = new() { FillColor = "#E58E65" };
     public MetricSettings ClaudeWeekly { get; set; } = new() { FillColor = "#F2C66D" };
 
-    public static CompactBarPreset Capture(AppSettings settings) => new()
-    {
-        Style = settings.CompactBarStyle,
-        CodexPalette = settings.CodexPalette,
-        FollowSystemTheme = settings.FollowSystemTheme,
-        PanelOrder = AppSettings.NormalizePanelOrder(settings.PanelOrder),
-        ThemeVariant = settings.ThemeVariant,
-        ScalePercent = settings.CompactBarScalePercent,
-        BackgroundColor = settings.BackgroundColor,
-        TransparentBackground = settings.TransparentBackground,
-        PercentageMode = settings.PercentageMode,
-        ResetTimeDisplayMode = settings.ResetTimeDisplayMode,
-        ShowActivityPanel = settings.ShowActivityPanel,
-        ActivityPanelPosition = settings.ActivityPanelPosition,
-        ActivityDotPositionPercent = settings.ActivityDotPositionPercent,
-        ActivityWorkingColor = settings.ActivityWorkingColor,
-        ActivityCompletedColor = settings.ActivityCompletedColor,
-        ActivityInterruptedColor = settings.ActivityInterruptedColor,
-        ActivityUnknownColor = settings.ActivityUnknownColor,
-        FiveHour = AppSettings.CopyMetric(settings.FiveHour),
-        Weekly = AppSettings.CopyMetric(settings.Weekly),
-        GeminiFiveHour = AppSettings.CopyMetric(settings.GeminiFiveHour),
-        GeminiWeekly = AppSettings.CopyMetric(settings.GeminiWeekly),
-        ClaudeFiveHour = AppSettings.CopyMetric(settings.ClaudeFiveHour),
-        ClaudeWeekly = AppSettings.CopyMetric(settings.ClaudeWeekly)
-    };
-
     public CompactBarPreset Copy() => new()
     {
         Style = Style,
@@ -221,34 +221,6 @@ public sealed class CompactBarPreset
         ClaudeFiveHour = AppSettings.CopyMetric(ClaudeFiveHour),
         ClaudeWeekly = AppSettings.CopyMetric(ClaudeWeekly)
     };
-
-    public void ApplyTo(AppSettings settings)
-    {
-        settings.CompactBarStyle = AppSettings.NormalizeStyle(Style);
-        settings.CodexPalette = CodexPalette;
-        settings.FollowSystemTheme = FollowSystemTheme;
-        settings.PanelOrder = AppSettings.NormalizePanelOrder(PanelOrder);
-        settings.ThemeVariant = ThemeVariant;
-        settings.CompactBarScalePercent = ScalePercent;
-        settings.BackgroundColor = BackgroundColor;
-        settings.TransparentBackground = TransparentBackground;
-        settings.PercentageMode = PercentageMode;
-        settings.ResetTimeDisplayMode = ResetTimeDisplayMode;
-        settings.ShowActivityPanel = ShowActivityPanel;
-        settings.ActivityPanelPosition = AppSettings.NormalizeActivityPanelPosition(
-            settings.CompactBarStyle, ActivityPanelPosition);
-        settings.ActivityDotPositionPercent = Math.Clamp(ActivityDotPositionPercent, 0, 100);
-        settings.ActivityWorkingColor = ActivityWorkingColor;
-        settings.ActivityCompletedColor = ActivityCompletedColor;
-        settings.ActivityInterruptedColor = ActivityInterruptedColor;
-        settings.ActivityUnknownColor = ActivityUnknownColor;
-        AppSettings.CopyMetricInto(FiveHour, settings.FiveHour);
-        AppSettings.CopyMetricInto(Weekly, settings.Weekly);
-        AppSettings.CopyMetricInto(GeminiFiveHour, settings.GeminiFiveHour);
-        AppSettings.CopyMetricInto(GeminiWeekly, settings.GeminiWeekly);
-        AppSettings.CopyMetricInto(ClaudeFiveHour, settings.ClaudeFiveHour);
-        AppSettings.CopyMetricInto(ClaudeWeekly, settings.ClaudeWeekly);
-    }
 }
 
 public sealed class QuotaAlertState
@@ -261,7 +233,7 @@ public sealed class QuotaAlertState
 
 public sealed class AppSettings
 {
-    public const int CurrentSettingsVersion = 4;
+    public const int CurrentSettingsVersion = 5;
     public const int GridColumnCount = 4;
     public const int GridSlotCount = GridColumnCount * 2;
 
@@ -275,12 +247,45 @@ public sealed class AppSettings
         PanelId.ClaudeWeekly
     ];
 
+    public static readonly DisplayGroupId[] AllGroupIds =
+    [
+        DisplayGroupId.Codex,
+        DisplayGroupId.Gemini,
+        DisplayGroupId.Claude,
+        DisplayGroupId.ClaudeCode,
+        DisplayGroupId.System
+    ];
+
+    public static readonly DisplayItemId[] AllItemIds =
+    [
+        DisplayItemId.CodexFiveHour,
+        DisplayItemId.CodexWeekly,
+        DisplayItemId.GeminiFiveHour,
+        DisplayItemId.GeminiWeekly,
+        DisplayItemId.ClaudeFiveHour,
+        DisplayItemId.ClaudeWeekly,
+        DisplayItemId.ClaudeCodeFiveHour,
+        DisplayItemId.ClaudeCodeWeekly,
+        DisplayItemId.Cpu,
+        DisplayItemId.Ram
+    ];
+
     public int SettingsVersion { get; set; } = CurrentSettingsVersion;
     public AppLanguage Language { get; set; } = AppLanguage.ChineseSimplified;
     public CompactBarStyle CompactBarStyle { get; set; } = CompactBarStyle.Light;
     public CodexPalette CodexPalette { get; set; } = CodexPalette.Codex;
     public bool FollowSystemTheme { get; set; } = true;
     public PanelId[] PanelOrder { get; set; } = DefaultPanelOrder();
+    public BarLayoutMode LayoutMode { get; set; } = BarLayoutMode.TwoRowGrouped;
+    public DisplayGroupId[] GroupOrder { get; set; } = DefaultGroupOrder();
+    public DisplayItemId[] ItemOrder { get; set; } = DefaultItemOrder();
+    public bool EnableCodex { get; set; } = true;
+    public bool EnableAntigravity { get; set; } = true;
+    public bool ShowAntigravityGemini { get; set; } = true;
+    public bool ShowAntigravityClaude { get; set; } = true;
+    public bool EnableClaudeCode { get; set; }
+    public bool EnableSystemMetrics { get; set; }
+    public MetricPresentation GlobalPresentation { get; set; } = MetricPresentation.PercentAndBar;
     public ThemeVariant ThemeVariant { get; set; } = ThemeVariant.Light;
     public int CompactBarScalePercent { get; set; } = 100;
     public bool ShowCompactBar { get; set; } = true;
@@ -293,7 +298,6 @@ public sealed class AppSettings
     public bool UseCustomTaskbarPosition { get; set; }
     public int TaskbarPositionPercent { get; set; } = 75;
     public int RefreshIntervalSeconds { get; set; } = 60;
-    // Retained as the migration source for settings written before thresholds were split.
     public int QuotaNotificationPercent { get; set; } = 20;
     public int FiveHourNotificationPercent { get; set; }
     public int WeeklyNotificationPercent { get; set; }
@@ -315,49 +319,18 @@ public sealed class AppSettings
     public string ActivityInterruptedColor { get; set; } = "";
     public string ActivityUnknownColor { get; set; } = "";
     public MetricSettings FiveHour { get; set; } = new();
-    public MetricSettings Weekly { get; set; } = new()
-    {
-        FillColor = "#77A8FF"
-    };
-    public MetricSettings GeminiFiveHour { get; set; } = new()
-    {
-        Enabled = true,
-        FillColor = "#5AA9FF"
-    };
-    public MetricSettings GeminiWeekly { get; set; } = new()
-    {
-        Enabled = true,
-        FillColor = "#A68BFF"
-    };
-    public MetricSettings ClaudeFiveHour { get; set; } = new()
-    {
-        Enabled = true,
-        FillColor = "#E58E65"
-    };
-    public MetricSettings ClaudeWeekly { get; set; } = new()
-    {
-        Enabled = true,
-        FillColor = "#F2C66D"
-    };
-    public CompactBarPreset? Preset1 { get; set; } = CreateInitialPreset();
+    public MetricSettings Weekly { get; set; } = new() { FillColor = "#77A8FF" };
+    public MetricSettings GeminiFiveHour { get; set; } = new() { FillColor = "#5AA9FF" };
+    public MetricSettings GeminiWeekly { get; set; } = new() { FillColor = "#A68BFF" };
+    public MetricSettings ClaudeFiveHour { get; set; } = new() { FillColor = "#E58E65" };
+    public MetricSettings ClaudeWeekly { get; set; } = new() { FillColor = "#F2C66D" };
+    public MetricSettings ClaudeCodeFiveHour { get; set; } = new() { FillColor = "#DF7C5B" };
+    public MetricSettings ClaudeCodeWeekly { get; set; } = new() { FillColor = "#C992F6" };
+    public MetricSettings Cpu { get; set; } = new() { FillColor = "#4CC9B0" };
+    public MetricSettings Memory { get; set; } = new() { FillColor = "#F5A962" };
+    public CompactBarPreset? Preset1 { get; set; }
     public CompactBarPreset? Preset2 { get; set; }
     public CompactBarPreset? Preset3 { get; set; }
-
-    private static CompactBarPreset CreateInitialPreset() => new()
-    {
-        Style = CompactBarStyle.Light,
-        CodexPalette = CodexPalette.Codex,
-        FollowSystemTheme = true,
-        ThemeVariant = ThemeVariant.Light,
-        BackgroundColor = "#0016181C",
-        TransparentBackground = true,
-        FiveHour = new MetricSettings(),
-        Weekly = new MetricSettings { FillColor = "#77A8FF" },
-        GeminiFiveHour = new MetricSettings { FillColor = "#5AA9FF" },
-        GeminiWeekly = new MetricSettings { FillColor = "#A68BFF" },
-        ClaudeFiveHour = new MetricSettings { FillColor = "#E58E65" },
-        ClaudeWeekly = new MetricSettings { FillColor = "#F2C66D" }
-    };
 
     public AppSettings Copy() => new()
     {
@@ -367,6 +340,16 @@ public sealed class AppSettings
         CodexPalette = CodexPalette,
         FollowSystemTheme = FollowSystemTheme,
         PanelOrder = NormalizePanelOrder(PanelOrder),
+        LayoutMode = LayoutMode,
+        GroupOrder = NormalizeGroupOrder(GroupOrder),
+        ItemOrder = NormalizeItemOrder(ItemOrder),
+        EnableCodex = EnableCodex,
+        EnableAntigravity = EnableAntigravity,
+        ShowAntigravityGemini = ShowAntigravityGemini,
+        ShowAntigravityClaude = ShowAntigravityClaude,
+        EnableClaudeCode = EnableClaudeCode,
+        EnableSystemMetrics = EnableSystemMetrics,
+        GlobalPresentation = GlobalPresentation,
         ThemeVariant = ThemeVariant,
         CompactBarScalePercent = CompactBarScalePercent,
         ShowCompactBar = ShowCompactBar,
@@ -405,6 +388,10 @@ public sealed class AppSettings
         GeminiWeekly = CopyMetric(GeminiWeekly),
         ClaudeFiveHour = CopyMetric(ClaudeFiveHour),
         ClaudeWeekly = CopyMetric(ClaudeWeekly),
+        ClaudeCodeFiveHour = CopyMetric(ClaudeCodeFiveHour),
+        ClaudeCodeWeekly = CopyMetric(ClaudeCodeWeekly),
+        Cpu = CopyMetric(Cpu),
+        Memory = CopyMetric(Memory),
         Preset1 = Preset1?.Copy(),
         Preset2 = Preset2?.Copy(),
         Preset3 = Preset3?.Copy()
@@ -413,6 +400,24 @@ public sealed class AppSettings
     public static PanelId[] DefaultPanelOrder() =>
         [PanelId.FiveHourReset, PanelId.FiveHour, PanelId.GeminiFiveHour, PanelId.ClaudeFiveHour,
          PanelId.WeeklyReset, PanelId.Weekly, PanelId.GeminiWeekly, PanelId.ClaudeWeekly];
+
+    public static DisplayGroupId[] DefaultGroupOrder() =>
+        [DisplayGroupId.Codex, DisplayGroupId.Gemini, DisplayGroupId.Claude, DisplayGroupId.ClaudeCode, DisplayGroupId.System];
+
+    public static DisplayItemId[] DefaultItemOrder() =>
+        [
+            DisplayItemId.CodexFiveHour, DisplayItemId.CodexWeekly,
+            DisplayItemId.GeminiFiveHour, DisplayItemId.GeminiWeekly,
+            DisplayItemId.ClaudeFiveHour, DisplayItemId.ClaudeWeekly,
+            DisplayItemId.ClaudeCodeFiveHour, DisplayItemId.ClaudeCodeWeekly,
+            DisplayItemId.Cpu, DisplayItemId.Ram
+        ];
+
+    public static DisplayGroupId[] NormalizeGroupOrder(DisplayGroupId[]? order) =>
+        (order ?? []).Where(Enum.IsDefined).Concat(DefaultGroupOrder()).Distinct().ToArray();
+
+    public static DisplayItemId[] NormalizeItemOrder(DisplayItemId[]? order) =>
+        (order ?? []).Where(Enum.IsDefined).Concat(DefaultItemOrder()).Distinct().ToArray();
 
     public static PanelId[] NormalizePanelOrder(PanelId[]? order)
     {
@@ -425,14 +430,6 @@ public sealed class AppSettings
                 return [valid[0], valid[1], valid[2], PanelId.ClaudeFiveHour,
                         valid[3], valid[4], valid[5], PanelId.ClaudeWeekly];
             }
-
-            if (!valid.Contains(PanelId.FiveHourReset) && !valid.Contains(PanelId.WeeklyReset))
-            {
-                PanelId[] old = valid.Concat([PanelId.FiveHour, PanelId.Weekly, PanelId.GeminiFiveHour, PanelId.GeminiWeekly])
-                    .Distinct().ToArray();
-                return [PanelId.FiveHourReset, old[0], old[2], PanelId.ClaudeFiveHour,
-                        PanelId.WeeklyReset, old[1], old[3], PanelId.ClaudeWeekly];
-            }
         }
         return valid.Concat(DefaultPanelOrder()).Distinct().ToArray();
     }
@@ -440,10 +437,52 @@ public sealed class AppSettings
     public static CompactBarStyle NormalizeStyle(CompactBarStyle style) => style switch
     {
         CompactBarStyle.DarkMinimal or CompactBarStyle.Cards or CompactBarStyle.CircularGauges
-            or CompactBarStyle.RoundedCapsules => CompactBarStyle.Light,
+            or CompactBarStyle.RoundedCapsules or CompactBarStyle.CompactRows or CompactBarStyle.MinimalIcons => CompactBarStyle.Light,
         _ when Enum.IsDefined(style) => style,
         _ => CompactBarStyle.Light
     };
+
+    public bool IsGroupEnabled(DisplayGroupId group) => group switch
+    {
+        DisplayGroupId.Codex => EnableCodex,
+        DisplayGroupId.Gemini => EnableAntigravity && ShowAntigravityGemini,
+        DisplayGroupId.Claude => EnableAntigravity && ShowAntigravityClaude,
+        DisplayGroupId.ClaudeCode => EnableClaudeCode,
+        DisplayGroupId.System => EnableSystemMetrics,
+        _ => false
+    };
+
+    public bool IsItemEnabled(DisplayItemId item) => item switch
+    {
+        DisplayItemId.CodexFiveHour => EnableCodex && FiveHour.Enabled,
+        DisplayItemId.CodexWeekly => EnableCodex && Weekly.Enabled,
+        DisplayItemId.GeminiFiveHour => EnableAntigravity && ShowAntigravityGemini && GeminiFiveHour.Enabled,
+        DisplayItemId.GeminiWeekly => EnableAntigravity && ShowAntigravityGemini && GeminiWeekly.Enabled,
+        DisplayItemId.ClaudeFiveHour => EnableAntigravity && ShowAntigravityClaude && ClaudeFiveHour.Enabled,
+        DisplayItemId.ClaudeWeekly => EnableAntigravity && ShowAntigravityClaude && ClaudeWeekly.Enabled,
+        DisplayItemId.ClaudeCodeFiveHour => EnableClaudeCode && ClaudeCodeFiveHour.Enabled,
+        DisplayItemId.ClaudeCodeWeekly => EnableClaudeCode && ClaudeCodeWeekly.Enabled,
+        DisplayItemId.Cpu => EnableSystemMetrics && Cpu.Enabled,
+        DisplayItemId.Ram => EnableSystemMetrics && Memory.Enabled,
+        _ => false
+    };
+
+    public MetricSettings MetricFor(DisplayItemId item) => item switch
+    {
+        DisplayItemId.CodexFiveHour => FiveHour,
+        DisplayItemId.CodexWeekly => Weekly,
+        DisplayItemId.GeminiFiveHour => GeminiFiveHour,
+        DisplayItemId.GeminiWeekly => GeminiWeekly,
+        DisplayItemId.ClaudeFiveHour => ClaudeFiveHour,
+        DisplayItemId.ClaudeWeekly => ClaudeWeekly,
+        DisplayItemId.ClaudeCodeFiveHour => ClaudeCodeFiveHour,
+        DisplayItemId.ClaudeCodeWeekly => ClaudeCodeWeekly,
+        DisplayItemId.Cpu => Cpu,
+        _ => Memory
+    };
+
+    public IEnumerable<MetricSettings> AllMetrics() =>
+        [FiveHour, Weekly, GeminiFiveHour, GeminiWeekly, ClaudeFiveHour, ClaudeWeekly, ClaudeCodeFiveHour, ClaudeCodeWeekly, Cpu, Memory];
 
     public MetricSettings Metric(PanelId id) => id switch
     {
@@ -456,7 +495,16 @@ public sealed class AppSettings
     };
 
     public bool HasAnyMetricEnabled() =>
-        MetricPanelIds.Any(id => Metric(id).Enabled) || ShowActivityPanel;
+        AllItemIds.Any(IsItemEnabled) || (EnableCodex && ShowActivityPanel);
+
+    public bool ShouldShowResetTime(DisplayItemId item) => ResetTimeDisplayMode switch
+    {
+        ResetTimeDisplayMode.All => item is not (DisplayItemId.Cpu or DisplayItemId.Ram),
+        ResetTimeDisplayMode.CodexOnly => item is DisplayItemId.CodexFiveHour or DisplayItemId.CodexWeekly,
+        ResetTimeDisplayMode.AntigravityOnly => item is DisplayItemId.GeminiFiveHour or DisplayItemId.GeminiWeekly
+            or DisplayItemId.ClaudeFiveHour or DisplayItemId.ClaudeWeekly,
+        _ => false
+    };
 
     public bool ShouldShowResetTime(PanelId id) => ResetTimeDisplayMode switch
     {
@@ -476,9 +524,7 @@ public sealed class AppSettings
     }
 
     public static int NormalizeActivityPanelPosition(CompactBarStyle style, int position) =>
-        NormalizeStyle(style) == CompactBarStyle.CompactRows
-            ? position <= 0 ? 0 : GridColumnCount
-            : Math.Clamp(position, 0, GridColumnCount);
+        Math.Clamp(position, 0, GridColumnCount);
 
     public int NotificationPercent(PanelId id)
     {

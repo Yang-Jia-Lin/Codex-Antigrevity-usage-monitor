@@ -11,9 +11,9 @@ public sealed class CompactBarForm : Form
     private readonly ToolStripMenuItem _refreshMenu = new();
     private readonly ToolStripMenuItem _toggleResetTimeMenu = new();
     private readonly ToolStripMenuItem _settingsMenu = new();
-    private readonly ToolStripMenuItem _resetPositionMenu = new();
     private readonly ToolStripMenuItem _hideMenu = new();
     private readonly ContextMenuStrip _contextMenu = new();
+    private readonly ThemedMenuRenderer _menuRenderer = new();
     private readonly ToolTip _quotaToolTip = new() { ShowAlways = true };
     private readonly ProviderHoverPopup _hoverPopup = new();
     private readonly System.Windows.Forms.Timer _activityPulseTimer = new() { Interval = 650 };
@@ -59,15 +59,25 @@ public sealed class CompactBarForm : Form
         _refreshMenu.Click += (_, _) => RefreshRequested?.Invoke(this, EventArgs.Empty);
         _toggleResetTimeMenu.Click += (_, _) => ResetTimeToggleRequested?.Invoke(this, EventArgs.Empty);
         _settingsMenu.Click += (_, _) => SettingsRequested?.Invoke(this, EventArgs.Empty);
-        _resetPositionMenu.Click += (_, _) => ResetPosition();
         _hideMenu.Click += (_, _) => HideRequested?.Invoke(this, EventArgs.Empty);
-        _contextMenu.Items.Add(_refreshMenu);
-        _contextMenu.Items.Add(_toggleResetTimeMenu);
-        _contextMenu.Items.Add(_settingsMenu);
-        _contextMenu.Items.Add(_resetPositionMenu);
-        _contextMenu.Items.Add(new ToolStripSeparator());
-        _contextMenu.Items.Add(_hideMenu);
-        _contextMenu.Opening += (_, _) => HideQuotaTooltip();
+
+        var menuFont = new Font("Segoe UI", 10.5f, FontStyle.Regular, GraphicsUnit.Point);
+        _contextMenu.Font = menuFont;
+        _contextMenu.Padding = new Padding(4, 5, 4, 5);
+        _contextMenu.ShowImageMargin = true;
+        _contextMenu.Renderer = _menuRenderer;
+        foreach (ToolStripMenuItem item in new[] { _refreshMenu, _toggleResetTimeMenu, _settingsMenu, _hideMenu })
+        {
+            item.Font = menuFont;
+            item.Padding = new Padding(4, 6, 18, 6);
+            item.AutoSize = true;
+        }
+        _contextMenu.Items.AddRange([_refreshMenu, _toggleResetTimeMenu, _settingsMenu, _hideMenu]);
+        _contextMenu.Opening += (_, _) =>
+        {
+            HideQuotaTooltip();
+            UpdateMenuTheme();
+        };
         _contextMenu.Opened += (_, _) => { _menuOpenVersion++; StartOutsideClickHook(); };
         _contextMenu.Closed += (_, _) => StopOutsideClickHook();
         ContextMenuStrip = _contextMenu;
@@ -115,8 +125,18 @@ public sealed class CompactBarForm : Form
         _toggleResetTimeMenu.Text = Localization.Text("ResetTime");
         _toggleResetTimeMenu.Checked = _settings.ResetTimeDisplayMode != ResetTimeDisplayMode.None;
         _settingsMenu.Text = Localization.Text("Settings");
-        _resetPositionMenu.Text = Localization.Text("ResetPosition");
         _hideMenu.Text = Localization.Text("Hide");
+    }
+
+    private void UpdateMenuTheme()
+    {
+        AppSettings resolved = RenderSettings();
+        bool light = CompactBarTheme.IsLight(resolved.ThemeVariant);
+        _menuRenderer.LightTheme = light;
+        _contextMenu.BackColor = light ? Color.FromArgb(250, 251, 253) : Color.FromArgb(30, 33, 39);
+        _contextMenu.ForeColor = light ? Color.FromArgb(20, 24, 30) : Color.FromArgb(240, 242, 246);
+        foreach (ToolStripItem item in _contextMenu.Items)
+            item.ForeColor = _contextMenu.ForeColor;
     }
 
     public void BeginPreview()
@@ -578,6 +598,7 @@ public sealed class CompactBarForm : Form
             Screen.FromPoint(barOrigin).Bounds,
             RenderSettings(),
             _snapshot,
+            _systemUsage,
             _activityState,
             _renderScale,
             dpi);
@@ -1102,5 +1123,51 @@ public sealed class CompactBarForm : Form
     private enum MonitorDpiType
     {
         Effective = 0
+    }
+
+    private sealed class ThemedMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public bool LightTheme { get; set; }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            Color bg = LightTheme ? Color.FromArgb(250, 251, 253) : Color.FromArgb(30, 33, 39);
+            using var brush = new SolidBrush(bg);
+            e.Graphics.FillRectangle(brush, e.AffectedBounds);
+        }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            Color border = LightTheme ? Color.FromArgb(210, 216, 224) : Color.FromArgb(62, 68, 78);
+            using var pen = new Pen(border, 1);
+            e.Graphics.DrawRectangle(pen, 0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+        }
+
+        protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
+        {
+            // Keep uniform background across margin and item body
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Selected) return;
+            Color hover = LightTheme ? Color.FromArgb(232, 237, 244) : Color.FromArgb(52, 58, 68);
+            var rect = new Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = RoundedRectangle(rect, 6);
+            using var brush = new SolidBrush(hover);
+            e.Graphics.FillPath(brush, path);
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            Color accent = LightTheme ? Color.FromArgb(14, 118, 220) : Color.FromArgb(90, 169, 255);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = e.ImageRectangle;
+            int cx = r.X + r.Width / 2;
+            int cy = r.Y + r.Height / 2;
+            using var pen = new Pen(accent, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            e.Graphics.DrawLines(pen, new Point[] { new Point(cx - 5, cy), new Point(cx - 1, cy + 4), new Point(cx + 6, cy - 4) });
+        }
     }
 }

@@ -97,6 +97,8 @@ public static class SettingsStore
         Directory.CreateDirectory(directory);
         settings.SettingsVersion = AppSettings.CurrentSettingsVersion;
         settings.PanelOrder = AppSettings.NormalizePanelOrder(settings.PanelOrder);
+        settings.GroupOrder = AppSettings.NormalizeGroupOrder(settings.GroupOrder);
+        settings.ItemOrder = AppSettings.NormalizeItemOrder(settings.ItemOrder);
         settings.CompactBarStyle = AppSettings.NormalizeStyle(settings.CompactBarStyle);
         settings.NormalizeActivityPanel();
 
@@ -195,6 +197,8 @@ public static class SettingsStore
             settings.ActivityPanelPosition = AppSettings.GridColumnCount;
         settings.SettingsVersion = AppSettings.CurrentSettingsVersion;
         settings.PanelOrder = AppSettings.NormalizePanelOrder(settings.PanelOrder);
+        settings.GroupOrder = AppSettings.NormalizeGroupOrder(settings.GroupOrder);
+        settings.ItemOrder = AppSettings.NormalizeItemOrder(settings.ItemOrder);
         settings.CompactBarStyle = AppSettings.NormalizeStyle(settings.CompactBarStyle);
         settings.NormalizeActivityPanel();
         settings.QuotaNotificationPercent = Math.Clamp(settings.QuotaNotificationPercent, 1, 99);
@@ -204,6 +208,17 @@ public static class SettingsStore
         settings.WeeklyAlert ??= new();
         if (string.IsNullOrWhiteSpace(settings.AgyExecutable))
             settings.AgyExecutable = "agy";
+        if (storedVersion < 5)
+        {
+            settings.EnableCodex = true;
+            settings.EnableAntigravity = true;
+            settings.ShowAntigravityGemini = true;
+            settings.ShowAntigravityClaude = true;
+            settings.EnableClaudeCode = false;
+            settings.EnableSystemMetrics = false;
+            settings.LayoutMode = BarLayoutMode.TwoRowGrouped;
+            settings.GlobalPresentation = settings.FiveHour?.Presentation ?? MetricPresentation.PercentAndBar;
+        }
         NormalizeAppearance(settings);
         settings.CompactBarScalePercent = Math.Clamp(settings.CompactBarScalePercent, 50, 200);
         settings.FiveHour ??= new MetricSettings();
@@ -212,6 +227,10 @@ public static class SettingsStore
         settings.GeminiWeekly ??= new MetricSettings { FillColor = "#A68BFF" };
         settings.ClaudeFiveHour ??= new MetricSettings { FillColor = "#E58E65" };
         settings.ClaudeWeekly ??= new MetricSettings { FillColor = "#F2C66D" };
+        settings.ClaudeCodeFiveHour ??= new MetricSettings { FillColor = "#DF7C5B" };
+        settings.ClaudeCodeWeekly ??= new MetricSettings { FillColor = "#C992F6" };
+        settings.Cpu ??= new MetricSettings { FillColor = "#4CC9B0" };
+        settings.Memory ??= new MetricSettings { FillColor = "#F5A962" };
         NormalizePreset(settings.Preset1, storedVersion);
         NormalizePreset(settings.Preset2, storedVersion);
         NormalizePreset(settings.Preset3, storedVersion);

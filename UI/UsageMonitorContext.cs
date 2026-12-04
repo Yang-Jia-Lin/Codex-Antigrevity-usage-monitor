@@ -30,9 +30,11 @@ public sealed class UsageMonitorContext : ApplicationContext
     private AppSettings _settings;
     private UsageSnapshot _snapshot = UsageSnapshot.Waiting;
     private AntigravityUsageSnapshot _antigravitySnapshot = AntigravityUsageSnapshot.Empty;
+    private ClaudeCodeUsageSnapshot _claudeCodeSnapshot = ClaudeCodeUsageSnapshot.Empty;
     private SystemUsageSnapshot _systemSnapshot = SystemUsageSnapshot.Empty;
     private CodexAppServerClient _client;
     private AntigravityUsageClient _agyClient;
+    private readonly ClaudeCodeUsageClient _claudeCodeClient = new();
     private UpdateRelease? _availableUpdate;
     private Version? _notifiedUpdateVersion;
     private SettingsForm? _settingsForm;
@@ -130,29 +132,52 @@ public sealed class UsageMonitorContext : ApplicationContext
         {
             using var codexTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             using var agyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            using var ccTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 
-            Task<UsageSnapshot> codexTask = _client.GetUsageAsync(codexTimeout.Token);
-            Task<AntigravityUsageSnapshot> agyTask = _agyClient.GetUsageAsync(agyTimeout.Token);
-            await Task.WhenAll(codexTask, agyTask);
+            bool wantCodex = _settings.EnableCodex;
+            bool wantAgy = _settings.EnableAntigravity && (_settings.ShowAntigravityGemini || _settings.ShowAntigravityClaude);
+            bool wantCc = _settings.EnableClaudeCode;
+
+            Task<UsageSnapshot> codexTask = wantCodex
+                ? _client.GetUsageAsync(codexTimeout.Token)
+                : Task.FromResult(new UsageSnapshot(null, null, null, null, DateTimeOffset.Now));
+            Task<AntigravityUsageSnapshot> agyTask = wantAgy
+                ? _agyClient.GetUsageAsync(agyTimeout.Token)
+                : Task.FromResult(AntigravityUsageSnapshot.Empty);
+            Task<ClaudeCodeUsageSnapshot> ccTask = wantCc
+                ? _claudeCodeClient.GetUsageAsync(ccTimeout.Token)
+                : Task.FromResult(ClaudeCodeUsageSnapshot.Empty);
+
+            await Task.WhenAll(codexTask, agyTask, ccTask);
 
             UsageSnapshot codexSnapshot = await codexTask;
             AntigravityUsageSnapshot agySnapshot = await agyTask;
+            ClaudeCodeUsageSnapshot ccSnapshot = await ccTask;
 
-            if (agySnapshot.HasAnyQuota)
+            if (wantAgy)
             {
-                _antigravitySnapshot = agySnapshot;
-            }
-            else if (_antigravitySnapshot.HasAnyQuota)
-            {
-                _antigravitySnapshot = _antigravitySnapshot with { Error = agySnapshot.Error };
+                if (agySnapshot.HasAnyQuota) _antigravitySnapshot = agySnapshot;
+                else if (_antigravitySnapshot.HasAnyQuota) _antigravitySnapshot = _antigravitySnapshot with { Error = agySnapshot.Error };
+                else _antigravitySnapshot = agySnapshot;
             }
             else
             {
-                _antigravitySnapshot = agySnapshot;
+                _antigravitySnapshot = AntigravityUsageSnapshot.Empty;
             }
 
-            _snapshot = codexSnapshot with { Antigravity = _antigravitySnapshot };
-            if (string.IsNullOrWhiteSpace(_snapshot.Error))
+            if (wantCc)
+            {
+                if (ccSnapshot.HasAnyQuota) _claudeCodeSnapshot = ccSnapshot;
+                else if (_claudeCodeSnapshot.HasAnyQuota) _claudeCodeSnapshot = _claudeCodeSnapshot with { Error = ccSnapshot.Error };
+                else _claudeCodeSnapshot = ccSnapshot;
+            }
+            else
+            {
+                _claudeCodeSnapshot = ClaudeCodeUsageSnapshot.Empty;
+            }
+
+            _snapshot = codexSnapshot with { Antigravity = _antigravitySnapshot, ClaudeCode = _claudeCodeSnapshot };
+            if (wantCodex && string.IsNullOrWhiteSpace(_snapshot.Error))
             {
                 _lastSuccessfulRefresh = _snapshot.UpdatedAt;
                 ShowQuotaAlerts();
@@ -199,13 +224,18 @@ public sealed class UsageMonitorContext : ApplicationContext
         _trayIcon.Icon = TrayIconFactory.Create(iconPercent, color);
         oldIcon?.Dispose();
 
-        string fiveHour = FormatShort(_snapshot.FiveHour);
-        string weekly = FormatShort(_snapshot.Weekly);
-        string gem5h = FormatShort(_antigravitySnapshot.GeminiFiveHour);
-        string gemWk = FormatShort(_antigravitySnapshot.GeminiWeekly);
-        string claude5h = FormatShort(_antigravitySnapshot.ClaudeFiveHour);
-        string claudeWk = FormatShort(_antigravitySnapshot.ClaudeWeekly);
-        string tooltip = $"Codex {fiveHour}/{weekly} · Gemini {gem5h}/{gemWk} · Claude {claude5h}/{claudeWk}";
+        var tooltipParts = new List<string>();
+        if (_settings.EnableCodex)
+            tooltipParts.Add($"Codex {FormatShort(_snapshot.FiveHour)}/{FormatShort(_snapshot.Weekly)}");
+        if (_settings.EnableAntigravity && _settings.ShowAntigravityGemini)
+            tooltipParts.Add($"Gemini {FormatShort(_antigravitySnapshot.GeminiFiveHour)}/{FormatShort(_antigravitySnapshot.GeminiWeekly)}");
+        if (_settings.EnableAntigravity && _settings.ShowAntigravityClaude)
+            tooltipParts.Add($"Claude {FormatShort(_antigravitySnapshot.ClaudeFiveHour)}/{FormatShort(_antigravitySnapshot.ClaudeWeekly)}");
+        if (_settings.EnableClaudeCode)
+            tooltipParts.Add($"CC {FormatShort(_claudeCodeSnapshot.FiveHour)}/{FormatShort(_claudeCodeSnapshot.Weekly)}");
+        if (_settings.EnableSystemMetrics)
+            tooltipParts.Add($"CPU {FormatSystemPercent(_systemSnapshot.CpuPercent)} · RAM {FormatSystemPercent(_systemSnapshot.MemoryPercent)}");
+        string tooltip = tooltipParts.Count > 0 ? string.Join(" · ", tooltipParts) : "AI Usage Monitor";
         _trayIcon.Text = tooltip.Length <= 127 ? tooltip : tooltip[..127];
     }
 
@@ -219,8 +249,12 @@ public sealed class UsageMonitorContext : ApplicationContext
 
     private void OnSystemTimerTick()
     {
+        if (_settings.EnableSystemMetrics)
+            RefreshSystemUsage();
+
         long tick = Environment.TickCount64;
-        if (tick - _lastActivitySampleTick >= 3000 || _lastActivitySampleTick == long.MinValue)
+        if (_settings.EnableCodex && _settings.ShowActivityPanel
+            && (tick - _lastActivitySampleTick >= 3000 || _lastActivitySampleTick == long.MinValue))
         {
             _lastActivitySampleTick = tick;
             _ = RefreshActivityAsync();
@@ -257,42 +291,78 @@ public sealed class UsageMonitorContext : ApplicationContext
     private void ShowStatus()
     {
         var lines = new List<string>();
-        if (!string.IsNullOrWhiteSpace(_snapshot.Error))
+        if (_settings.EnableCodex)
         {
-            lines.Add($"ChatGPT (Codex): {_snapshot.Error}");
-        }
-        else
-        {
-            lines.Add(FormatStatusLine($"ChatGPT · {Localization.Text("FiveHour")}", _snapshot.FiveHour));
-            lines.Add(FormatStatusLine($"ChatGPT · {Localization.Text("Weekly")}", _snapshot.Weekly));
-        }
-
-        lines.Add("");
-        if (!string.IsNullOrWhiteSpace(_antigravitySnapshot.Error) && !_antigravitySnapshot.HasAnyQuota)
-        {
-            lines.Add($"Antigravity (agy): {_antigravitySnapshot.Error}");
-        }
-        else
-        {
-            lines.Add(FormatStatusLine($"Gemini · {Localization.Text("FiveHour")}", _antigravitySnapshot.GeminiFiveHour));
-            lines.Add(FormatStatusLine($"Gemini · {Localization.Text("Weekly")}", _antigravitySnapshot.GeminiWeekly));
-            lines.Add(FormatStatusLine($"Claude · {Localization.Text("FiveHour")}", _antigravitySnapshot.ClaudeFiveHour));
-            lines.Add(FormatStatusLine($"Claude · {Localization.Text("Weekly")}", _antigravitySnapshot.ClaudeWeekly));
-            if (!string.IsNullOrWhiteSpace(_antigravitySnapshot.Error))
-                lines.Add($"Antigravity: {_antigravitySnapshot.Error}");
+            if (!string.IsNullOrWhiteSpace(_snapshot.Error))
+            {
+                lines.Add($"ChatGPT (Codex): {_snapshot.Error}");
+            }
+            else
+            {
+                lines.Add(FormatStatusLine($"ChatGPT · {Localization.Text("FiveHour")}", _snapshot.FiveHour));
+                lines.Add(FormatStatusLine($"ChatGPT · {Localization.Text("Weekly")}", _snapshot.Weekly));
+            }
         }
 
-        if (string.IsNullOrWhiteSpace(_snapshot.Error))
+        if (_settings.EnableAntigravity && (_settings.ShowAntigravityGemini || _settings.ShowAntigravityClaude))
         {
-            lines.Add("");
+            if (lines.Count > 0) lines.Add("");
+            if (!string.IsNullOrWhiteSpace(_antigravitySnapshot.Error) && !_antigravitySnapshot.HasAnyQuota)
+            {
+                lines.Add($"Antigravity (agy): {_antigravitySnapshot.Error}");
+            }
+            else
+            {
+                if (_settings.ShowAntigravityGemini)
+                {
+                    lines.Add(FormatStatusLine($"Gemini · {Localization.Text("FiveHour")}", _antigravitySnapshot.GeminiFiveHour));
+                    lines.Add(FormatStatusLine($"Gemini · {Localization.Text("Weekly")}", _antigravitySnapshot.GeminiWeekly));
+                }
+                if (_settings.ShowAntigravityClaude)
+                {
+                    lines.Add(FormatStatusLine($"Claude · {Localization.Text("FiveHour")}", _antigravitySnapshot.ClaudeFiveHour));
+                    lines.Add(FormatStatusLine($"Claude · {Localization.Text("Weekly")}", _antigravitySnapshot.ClaudeWeekly));
+                }
+                if (!string.IsNullOrWhiteSpace(_antigravitySnapshot.Error))
+                    lines.Add($"Antigravity: {_antigravitySnapshot.Error}");
+            }
+        }
+
+        if (_settings.EnableClaudeCode)
+        {
+            if (lines.Count > 0) lines.Add("");
+            if (!_claudeCodeSnapshot.IsSignedIn && !_claudeCodeSnapshot.HasAnyQuota)
+            {
+                lines.Add("Claude Code: 未检测到本地登录凭据 (~/.claude/.credentials.json)");
+            }
+            else if (!string.IsNullOrWhiteSpace(_claudeCodeSnapshot.Error) && !_claudeCodeSnapshot.HasAnyQuota)
+            {
+                lines.Add($"Claude Code: {_claudeCodeSnapshot.Error}");
+            }
+            else
+            {
+                lines.Add(FormatStatusLine($"Claude Code · {Localization.Text("FiveHour")}", _claudeCodeSnapshot.FiveHour));
+                lines.Add(FormatStatusLine($"Claude Code · {Localization.Text("Weekly")}", _claudeCodeSnapshot.Weekly));
+            }
+        }
+
+        if (_settings.EnableSystemMetrics)
+        {
+            if (lines.Count > 0) lines.Add("");
+            lines.Add($"CPU: {FormatSystemPercent(_systemSnapshot.CpuPercent)} · RAM: {FormatSystemPercent(_systemSnapshot.MemoryPercent)}");
+        }
+
+        if (_settings.EnableCodex && string.IsNullOrWhiteSpace(_snapshot.Error))
+        {
+            if (lines.Count > 0) lines.Add("");
             lines.Add($"{Localization.Text("TodayTokens")}: {(_snapshot.TodayTokens?.ToString("N0") ?? Localization.Text(_snapshot.TokenUsageStatus ?? "Unavailable"))}");
             lines.Add($"{Localization.Text("LastTokenAggregation")}: {_snapshot.LastTokenUsageDate?.ToString("yyyy-MM-dd") ?? Localization.Text("Unavailable")}");
             lines.Add($"{Localization.Text("LifetimeTokens")}: {(_snapshot.LifetimeTokens?.ToString("N0") ?? Localization.Text("Unavailable"))}");
         }
 
-        DateTimeOffset updated = _snapshot.UpdatedAt > _antigravitySnapshot.UpdatedAt
-            ? _snapshot.UpdatedAt
-            : _antigravitySnapshot.UpdatedAt;
+        DateTimeOffset updated = _snapshot.UpdatedAt;
+        if (_antigravitySnapshot.UpdatedAt > updated) updated = _antigravitySnapshot.UpdatedAt;
+        if (_claudeCodeSnapshot.UpdatedAt > updated) updated = _claudeCodeSnapshot.UpdatedAt;
         if (updated > DateTimeOffset.MinValue)
             lines.Add($"{Localization.Text("LastUpdated")}: {updated:yyyy-MM-dd HH:mm:ss}");
 
@@ -455,19 +525,6 @@ public sealed class UsageMonitorContext : ApplicationContext
         };
         form.PreviewChanged += preview => _compactBar.Preview(preview);
         form.DiagnosticsRequested += (_, _) => CopyDiagnostics();
-        form.UpdateRequested += async (_, _) => await HandleSettingsUpdateAsync();
-        form.UpdateCancellationRequested += (_, _) => _activeUpdateCancellation?.Cancel();
-        form.UninstallRequested += (_, _) => Uninstall();
-        form.PresetSaved += (slot, preset) =>
-        {
-            if (slot == 0)
-                _settings.Preset1 = preset;
-            else if (slot == 1)
-                _settings.Preset2 = preset;
-            else
-                _settings.Preset3 = preset;
-            SettingsStore.Save(_settings);
-        };
         return form;
     }
 
@@ -801,6 +858,7 @@ public sealed class UsageMonitorContext : ApplicationContext
         _compactBar.Dispose();
         _activityMonitor.Dispose();
         _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _claudeCodeClient.Dispose();
         _updateService.Dispose();
         _trayIcon.Dispose();
         _usageTimer.Dispose();
