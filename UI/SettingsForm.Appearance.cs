@@ -28,7 +28,7 @@ public sealed partial class SettingsForm
                 if (mode == 0) _lastSystemVariant = variant;
                 if (!CompactBarPaletteCatalog.Supports(_draft.CodexPalette, variant))
                     variant = CompactBarPaletteCatalog.DefaultVariant(_draft.CodexPalette);
-                ApplyColorThemeDefaults(_draft, _draft.CodexPalette, variant);
+                ApplyColorThemeDefaults(_draft, _draft.CodexPalette, variant, preserveMetricFillColors: true);
                 LoadValuesFromDraft();
                 RaisePreview();
             };
@@ -76,6 +76,16 @@ public sealed partial class SettingsForm
 
         // Section 4: 各项目进度条颜色
         FlowLayoutPanel colorRows = CreateSection(content, "MetricColorsSection");
+        var resetColorful = new SettingsButton { AutoSize = true };
+        SetLocalizationKey(resetColorful, "ResetColorfulAction");
+        resetColorful.Click += (_, _) =>
+        {
+            AppSettings.ApplyDefaultMetricColors(_draft);
+            LoadValuesFromDraft();
+            RaisePreview();
+        };
+        colorRows.Controls.Add(MakeRow("DefaultColorfulPalette", resetColorful));
+
         foreach (DisplayItemId item in AppSettings.AllItemIds)
         {
             DisplayItemId captured = item;
@@ -290,7 +300,8 @@ public sealed partial class SettingsForm
             }
         }
         string label = mode == 0 ? T("SystemMode") : mode == 1 ? T("DarkMode") : T("WhiteMode");
-        TextRenderer.DrawText(graphics, label, Font, new Rectangle(0, 72, card.Width, 26), ForeColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        int labelY = Math.Max(64, card.Height - 32);
+        TextRenderer.DrawText(graphics, label, Font, new Rectangle(0, labelY, card.Width, 28), ForeColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 
     [DllImport("dwmapi.dll")]

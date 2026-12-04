@@ -33,8 +33,6 @@ internal static class AppearanceTheme
             copy.BackgroundColor = CompactBarTheme.DefaultBackground(copy.CompactBarStyle, copy.CodexPalette, variant);
         foreach (MetricSettings metric in copy.AllMetrics())
         {
-            if (SettingsForm.IsThemeDefaultBackground(metric.FillColor, CompactBarTheme.DefaultFill(copy.CodexPalette, settings.ThemeVariant)))
-                metric.FillColor = CompactBarTheme.DefaultFill(copy.CodexPalette, variant);
             if (SettingsForm.IsThemeDefaultBackground(metric.TrackColor, CompactBarTheme.DefaultTrack(copy.CodexPalette, settings.ThemeVariant)))
                 metric.TrackColor = CompactBarTheme.DefaultTrack(copy.CodexPalette, variant);
         }

@@ -69,6 +69,7 @@ public sealed partial class SettingsForm : Form
     private readonly SettingsToggle _transparentBg = new() { AutoSize = true };
 
     // About tab controls
+    private readonly Label _aboutTitle = new() { Text = "AI Usage Monitor", AutoSize = true, Margin = new Padding(0, 0, 0, 6) };
     private readonly Label _aboutDescription = new() { AutoSize = true, MaximumSize = new Size(520, 0) };
     private readonly Label _versionLabel = new() { AutoSize = true };
     private readonly Label _authorLabel = new() { AutoSize = true };
@@ -77,6 +78,12 @@ public sealed partial class SettingsForm : Form
     private readonly LinkLabel _thanksLink = new() { AutoSize = true };
     private readonly Button _diagnosticsButton = new SettingsButton() { AutoSize = true };
     private readonly Label _managementStatus = new() { AutoSize = true, MaximumSize = new Size(460, 0) };
+    private readonly SettingsButton _zoomOutButton = new() { Text = "−", MinimumSize = new Size(34, 32), Width = 36, Height = 32, Padding = Padding.Empty };
+    private readonly SettingsButton _zoomResetButton = new() { Text = "100%", MinimumSize = new Size(58, 32), Width = 62, Height = 32, Padding = new Padding(6, 0, 6, 0) };
+    private readonly SettingsButton _zoomInButton = new() { Text = "+", MinimumSize = new Size(34, 32), Width = 36, Height = 32, Padding = Padding.Empty };
+    private readonly Icon _windowIcon;
+    private int _uiZoomPercent = 100;
+    private bool _resizingTabs;
 
     private readonly System.Windows.Forms.Timer _previewTimer = new() { Interval = 33 };
     private readonly System.Windows.Forms.Timer _appearanceTimer = new() { Interval = 1000 };
@@ -99,15 +106,21 @@ public sealed partial class SettingsForm : Form
         SuspendLayout();
         _draft = settings.Copy();
         _displayLanguage = settings.Language;
+        _uiZoomPercent = Math.Clamp(_draft.SettingsUiZoomPercent is >= 75 and <= 150 ? _draft.SettingsUiZoomPercent : 100, 75, 150);
+        _windowIcon = TrayIconFactory.LoadAppIcon(32);
+        Icon = _windowIcon;
         Text = L("AI Usage Monitor 设置", "AI Usage Monitor Settings");
         Font = new Font("Segoe UI", 10f);
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
         MinimizeBox = true;
+        SizeGripStyle = SizeGripStyle.Show;
         StartPosition = FormStartPosition.Manual;
-        MinimumSize = new Size(640, 480);
-        ClientSize = new Size(880, 740);
+        MinimumSize = new Size(500, 380);
+        int initW = Math.Clamp(_draft.SettingsWindowWidth > 0 ? _draft.SettingsWindowWidth : 880, 540, 1600);
+        int initH = Math.Clamp(_draft.SettingsWindowHeight > 0 ? _draft.SettingsWindowHeight : 740, 420, 1200);
+        ClientSize = new Size(initW, initH);
 
         _generalTab = CreateTab();
         _displayTab = CreateTab();
@@ -138,13 +151,40 @@ public sealed partial class SettingsForm : Form
         BuildAppearanceTab(appearanceContent);
         BuildAboutTab(aboutContent);
 
+        var bottomBar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            ColumnCount = 2,
+            RowCount = 1,
+            Padding = new Padding(8, 6, 8, 8),
+            Margin = Padding.Empty
+        };
+        bottomBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bottomBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+        var zoomPanel = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            AutoSize = true,
+            WrapContents = false,
+            Anchor = AnchorStyles.Left | AnchorStyles.Bottom,
+            Margin = Padding.Empty
+        };
+        _zoomOutButton.Margin = new Padding(0, 0, 4, 0);
+        _zoomResetButton.Margin = new Padding(0, 0, 4, 0);
+        _zoomInButton.Margin = Padding.Empty;
+        _zoomOutButton.Click += (_, _) => StepUiZoom(-10);
+        _zoomResetButton.Click += (_, _) => ApplyUiZoom(100);
+        _zoomInButton.Click += (_, _) => StepUiZoom(10);
+        zoomPanel.Controls.AddRange([_zoomOutButton, _zoomResetButton, _zoomInButton]);
+
         var buttons = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.RightToLeft,
             Dock = DockStyle.Fill,
             AutoSize = true,
             WrapContents = false,
-            Padding = new Padding(8),
             Margin = Padding.Empty
         };
         var save = new SettingsButton { AutoSize = true };
@@ -153,7 +193,10 @@ public sealed partial class SettingsForm : Form
         SetLocalizationKey(cancel, "Cancel");
         buttons.Controls.Add(save);
         buttons.Controls.Add(cancel);
-        mainLayout.Controls.Add(buttons, 0, 1);
+
+        bottomBar.Controls.Add(zoomPanel, 0, 0);
+        bottomBar.Controls.Add(buttons, 1, 0);
+        mainLayout.Controls.Add(bottomBar, 0, 1);
         CancelButton = cancel;
 
         ConfigureSidebarTabs();
@@ -163,23 +206,35 @@ public sealed partial class SettingsForm : Form
         _lastSystemVariant = AppearanceTheme.SystemVariant();
         _appearanceTimer.Tick += (_, _) => RefreshSystemThemeIfChanged();
         _appearanceTimer.Start();
-        Shown += (_, _) => { ResizeAllTabs(); RefreshAppearance(); };
-        Resize += (_, _) => ResizeAllTabs();
-        ResizeEnd += (_, _) => ResizeAllTabs();
-        _tabs.SizeChanged += (_, _) => ResizeAllTabs();
-        _tabs.SelectedIndexChanged += (_, _) => { ResizeAllTabs(); RefreshAllPreviews(); };
+        Shown += (_, _) => { ApplyUiZoom(_uiZoomPercent); RefreshAppearance(); };
+        Resize += (_, _) => ResizeAllTabs(refreshPreview: false);
+        ResizeEnd += (_, _) =>
+        {
+            if (WindowState == FormWindowState.Normal)
+            {
+                _draft.SettingsWindowWidth = ClientSize.Width;
+                _draft.SettingsWindowHeight = ClientSize.Height;
+            }
+            ResizeAllTabs(refreshPreview: true);
+        };
+        _tabs.SizeChanged += (_, _) => ResizeAllTabs(refreshPreview: false);
+        _tabs.SelectedIndexChanged += (_, _) => { ResizeAllTabs(refreshPreview: true); };
         FormClosed += (_, _) =>
         {
             _previewTimer.Stop();
             _previewTimer.Dispose();
             _appearanceTimer.Stop();
         };
-        Disposed += (_, _) => _appearanceTimer.Dispose();
+        Disposed += (_, _) =>
+        {
+            _appearanceTimer.Dispose();
+            _windowIcon.Dispose();
+        };
 
         ApplyLanguage();
+        ApplyUiZoom(_uiZoomPercent);
         ApplyWindowTheme();
-        ResizeAllTabs();
-        RefreshAllPreviews();
+        ResizeAllTabs(refreshPreview: true);
         ResumeLayout(performLayout: false);
     }
 
@@ -263,13 +318,7 @@ public sealed partial class SettingsForm : Form
     private void BuildAboutTab(FlowLayoutPanel content)
     {
         FlowLayoutPanel aboutRows = CreateSection(content, "About");
-        var title = new Label
-        {
-            Text = "AI Usage Monitor",
-            AutoSize = true,
-            Font = new Font(Font.FontFamily, 15f, FontStyle.Bold),
-            Margin = new Padding(0, 0, 0, 6)
-        };
+        _aboutTitle.Font = new Font(Font.FontFamily, 15f, FontStyle.Bold);
         _aboutDescription.Margin = new Padding(0, 0, 0, 10);
         _versionLabel.Margin = new Padding(0, 0, 0, 4);
         _authorLabel.Margin = new Padding(0, 0, 0, 4);
@@ -277,7 +326,7 @@ public sealed partial class SettingsForm : Form
         _thanksLink.Margin = new Padding(0, 4, 0, 6);
         _licenseLabel.Margin = new Padding(0, 0, 0, 12);
 
-        aboutRows.Controls.AddRange([title, _aboutDescription, _versionLabel, _authorLabel, _repositoryLink, _thanksLink, _licenseLabel]);
+        aboutRows.Controls.AddRange([_aboutTitle, _aboutDescription, _versionLabel, _authorLabel, _repositoryLink, _thanksLink, _licenseLabel]);
 
         var toolsRow = new FlowLayoutPanel
         {
@@ -531,6 +580,12 @@ public sealed partial class SettingsForm : Form
         _draft.CodexExecutable = string.IsNullOrWhiteSpace(_codexPath.Text) ? "codex" : _codexPath.Text.Trim();
         _draft.AgyExecutable = string.IsNullOrWhiteSpace(_agyPath.Text) ? "agy" : _agyPath.Text.Trim();
         _draft.CompactBarScalePercent = (int)_compactBarScale.Value;
+        _draft.SettingsUiZoomPercent = _uiZoomPercent;
+        if (WindowState == FormWindowState.Normal)
+        {
+            _draft.SettingsWindowWidth = ClientSize.Width;
+            _draft.SettingsWindowHeight = ClientSize.Height;
+        }
         DialogResult = DialogResult.OK;
         Close();
     }
@@ -626,14 +681,95 @@ public sealed partial class SettingsForm : Form
             }.FirstOrDefault(control => control.ContainsFocus);
             if (numeric is not null) { numeric.CommitPendingEdit(); return true; }
         }
+        if (keyData is (Keys.Control | Keys.Oemplus) or (Keys.Control | Keys.Add))
+        {
+            StepUiZoom(10);
+            return true;
+        }
+        if (keyData is (Keys.Control | Keys.OemMinus) or (Keys.Control | Keys.Subtract))
+        {
+            StepUiZoom(-10);
+            return true;
+        }
+        if (keyData is (Keys.Control | Keys.D0) or (Keys.Control | Keys.NumPad0))
+        {
+            ApplyUiZoom(100);
+            return true;
+        }
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if ((ModifierKeys & Keys.Control) != 0)
+        {
+            StepUiZoom(Math.Sign(e.Delta) * 10);
+            return;
+        }
+        base.OnMouseWheel(e);
+    }
+
+    private void StepUiZoom(int delta)
+    {
+        int next = ((_uiZoomPercent + delta + 5) / 10) * 10;
+        ApplyUiZoom(Math.Clamp(next, 75, 150));
+    }
+
+    private void ApplyUiZoom(int percent)
+    {
+        int clamped = Math.Clamp(percent, 75, 150);
+        _uiZoomPercent = clamped;
+        _draft.SettingsUiZoomPercent = clamped;
+        float z = clamped / 100f;
+        _zoomResetButton.Text = $"{clamped}%";
+
+        SuspendLayout();
+        try
+        {
+            var uiFont = new Font("Segoe UI", Math.Max(7.5f, 10f * z));
+            Font = uiFont;
+            foreach (TabPage tab in _tabs.TabPages)
+                tab.Font = uiFont;
+            _aboutTitle.Font = new Font("Segoe UI", Math.Max(11f, 15f * z), FontStyle.Bold);
+            _tabs.ItemSize = new Size(Math.Max(34, (int)Math.Round(44 * z)), Math.Max(98, (int)Math.Round(126 * z)));
+            int rowH = Math.Max(40, (int)Math.Round(52 * z));
+            foreach (SettingsRow row in _responsiveRows)
+                row.Height = rowH;
+
+            int comboW = Math.Max(150, (int)Math.Round(225 * z));
+            _language.Width = comboW;
+            _layoutMode.Width = comboW;
+            _percentageMode.Width = comboW;
+            _resetTimeDisplayMode.Width = comboW;
+            _globalPresentation.Width = comboW;
+            _codexPalette.Width = comboW;
+            _compactBarStyle.Width = comboW;
+            _codexPalette.ItemHeight = Math.Max(26, (int)Math.Round(32 * z));
+            _zoomResetButton.Width = Math.Max(56, (int)Math.Round(66 * z));
+
+            if (_modesPanel is not null)
+            {
+                _modesPanel.Height = Math.Max(88, (int)Math.Round(114 * z));
+                foreach (Button card in _modeCards)
+                    card.Height = Math.Max(82, (int)Math.Round(106 * z));
+            }
+            _orderList?.SetZoom(z);
+        }
+        finally
+        {
+            ResumeLayout(performLayout: true);
+        }
+
+        ResizeAllTabs(refreshPreview: true);
     }
 
     private TabPage CreateTab()
     {
         var tab = new TabPage { Padding = Padding.Empty, AutoScroll = false };
-        tab.Controls.Add(new SettingsScrollHost { Dock = DockStyle.Fill });
-        tab.SizeChanged += (_, _) => ResizeAllTabs();
+        var scrollHost = new SettingsScrollHost { Dock = DockStyle.Fill };
+        scrollHost.ZoomWheelRequested += dir => StepUiZoom(dir * 10);
+        tab.Controls.Add(scrollHost);
+        tab.SizeChanged += (_, _) => ResizeAllTabs(refreshPreview: false);
         return tab;
     }
 
@@ -698,44 +834,56 @@ public sealed partial class SettingsForm : Form
         return row;
     }
 
-    private void ResizeAllTabs()
+    private void ResizeAllTabs(bool refreshPreview = true)
     {
-        if (_tabs.SelectedTab is null) return;
+        if (_resizingTabs || _tabs.SelectedTab is null) return;
         int hostWidth = _tabs.SelectedTab.ClientSize.Width;
-        if (hostWidth < 200) return;
-        int available = Math.Max(360, hostWidth - 52);
-        int inner = Math.Max(320, available - 38);
+        if (hostWidth < 180) return;
 
-        foreach (SettingsRow row in _responsiveRows) row.Width = inner;
-        foreach (GroupBox section in _responsiveSections)
+        _resizingTabs = true;
+        try
         {
-            section.MinimumSize = new Size(available, 0);
-            section.MaximumSize = new Size(available, 0);
-            section.Width = available;
-            if (section.Controls.Count > 0)
+            float z = _uiZoomPercent / 100f;
+            int maxCard = (int)Math.Round(1020 * z);
+            int available = Math.Min(maxCard, Math.Max(300, hostWidth - 52));
+            int inner = Math.Max(260, available - 38);
+
+            foreach (SettingsRow row in _responsiveRows) row.Width = inner;
+            foreach (GroupBox section in _responsiveSections)
             {
-                section.Controls[0].MaximumSize = new Size(inner, 0);
-                section.Controls[0].Width = inner;
+                section.MinimumSize = new Size(available, 0);
+                section.MaximumSize = new Size(available, 0);
+                section.Width = available;
+                if (section.Controls.Count > 0)
+                {
+                    section.Controls[0].MaximumSize = new Size(inner, 0);
+                    section.Controls[0].Width = inner;
+                }
+            }
+            if (_modesPanel is not null)
+            {
+                _modesPanel.Width = inner;
+                foreach (Button card in _modeCards) card.Width = Math.Max(72, inner / 3 - card.Margin.Horizontal);
+            }
+            if (_displayPreview is not null) _displayPreview.Width = inner;
+            if (_appearancePreview is not null) _appearancePreview.Width = inner;
+            if (_orderList is not null) _orderList.Width = inner;
+            _aboutDescription.MaximumSize = new Size(inner, 0);
+            int textBoxW = Math.Clamp(inner - 200, 140, 440);
+            _codexPath.Width = textBoxW;
+            _agyPath.Width = textBoxW;
+
+            if (refreshPreview)
+                RefreshAllPreviews();
+            foreach (TabPage tab in _tabs.TabPages)
+            {
+                if (tab.Controls.Count > 0 && tab.Controls[0] is SettingsScrollHost scrollHost)
+                    scrollHost.RefreshLayout();
             }
         }
-        if (_modesPanel is not null)
+        finally
         {
-            _modesPanel.Width = inner;
-            foreach (Button card in _modeCards) card.Width = Math.Max(80, inner / 3 - card.Margin.Horizontal);
-        }
-        if (_displayPreview is not null) _displayPreview.Width = inner;
-        if (_appearancePreview is not null) _appearancePreview.Width = inner;
-        if (_orderList is not null) _orderList.Width = inner;
-        _aboutDescription.MaximumSize = new Size(inner, 0);
-        int textBoxW = Math.Clamp(inner - 210, 160, 420);
-        _codexPath.Width = textBoxW;
-        _agyPath.Width = textBoxW;
-
-        RefreshAllPreviews();
-        foreach (TabPage tab in _tabs.TabPages)
-        {
-            if (tab.Controls.Count > 0 && tab.Controls[0] is SettingsScrollHost scrollHost)
-                scrollHost.RefreshLayout();
+            _resizingTabs = false;
         }
     }
 
@@ -771,19 +919,28 @@ public sealed partial class SettingsForm : Form
         RaisePreview();
     }
 
-    internal static void ApplyColorThemeDefaults(AppSettings settings, CodexPalette palette, ThemeVariant theme)
+    internal static void ApplyColorThemeDefaults(AppSettings settings, CodexPalette palette, ThemeVariant theme, bool preserveMetricFillColors = false)
     {
         settings.CodexPalette = palette;
         settings.ThemeVariant = theme;
-        settings.BackgroundColor = CompactBarTheme.DefaultBackground(settings.CompactBarStyle, palette, theme);
+        if (!settings.TransparentBackground)
+            settings.BackgroundColor = CompactBarTheme.DefaultBackground(settings.CompactBarStyle, palette, theme);
         string fill = CompactBarTheme.DefaultFill(palette, theme);
         string track = CompactBarTheme.DefaultTrack(palette, theme);
+        if (!preserveMetricFillColors && palette == CodexPalette.Codex)
+        {
+            AppSettings.ApplyDefaultMetricColors(settings);
+            foreach (MetricSettings metric in settings.AllMetrics())
+                metric.TrackColor = track;
+            return;
+        }
         foreach (MetricSettings metric in settings.AllMetrics())
         {
             metric.LabelColor = "";
             metric.PercentColor = "";
             metric.ResetTimeColor = "";
-            metric.FillColor = fill;
+            if (!preserveMetricFillColors)
+                metric.FillColor = fill;
             metric.TrackColor = track;
         }
     }
@@ -796,6 +953,11 @@ public sealed partial class SettingsForm : Form
     internal static void ScrollParent(Control control, MouseEventArgs e)
     {
         if (e is HandledMouseEventArgs handled) handled.Handled = true;
+        if ((ModifierKeys & Keys.Control) != 0 && control.FindForm() is SettingsForm form)
+        {
+            form.StepUiZoom(Math.Sign(e.Delta) * 10);
+            return;
+        }
         Control? current = control.Parent;
         while (current is not null && current is not SettingsScrollHost) current = current.Parent;
         if (current is SettingsScrollHost scrollHost)
@@ -825,6 +987,8 @@ public sealed partial class SettingsForm : Form
         "ThemeAndScaleSection" => L("主题与缩放", "Theme & Scale"),
         "BackgroundAndStyleSection" => L("背景与样式", "Background & Style"),
         "MetricColorsSection" => L("各项目进度条颜色", "Bar Colors"),
+        "DefaultColorfulPalette" => L("默认彩色配色", "Default colorful palette"),
+        "ResetColorfulAction" => L("恢复彩色", "Restore colorful"),
         "Color_CodexFiveHour" => "ChatGPT · 5H",
         "Color_CodexWeekly" => "ChatGPT · WK",
         "Color_GeminiFiveHour" => "Gemini · 5H",

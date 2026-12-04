@@ -12,6 +12,7 @@ internal sealed class DraggableOrderList : Control
     private int _dragY;
     private int _dropIndex = -1;
 
+    private float _zoom = 1f;
     public event Action<IReadOnlyList<object>>? OrderChanged;
     public Color Accent { get; set; } = Color.DodgerBlue;
     public bool LightTheme { get; set; }
@@ -23,8 +24,22 @@ internal sealed class DraggableOrderList : Control
         Cursor = Cursors.Hand;
     }
 
-    private int RowHeight => Math.Max(34, (int)Math.Round(36 * DeviceDpi / 96f));
-    private int RowGap => Math.Max(4, (int)Math.Round(5 * DeviceDpi / 96f));
+    private int RowHeight => Math.Max(28, (int)Math.Round(36 * _zoom * DeviceDpi / 96f));
+    private int RowGap => Math.Max(3, (int)Math.Round(5 * _zoom * DeviceDpi / 96f));
+
+    public void SetZoom(float zoom)
+    {
+        _zoom = Math.Clamp(zoom, 0.7f, 1.6f);
+        UpdateListHeight();
+        Invalidate();
+    }
+
+    private void UpdateListHeight()
+    {
+        Height = _items.Count == 0
+            ? RowHeight
+            : _items.Count * RowHeight + (_items.Count - 1) * RowGap + 4;
+    }
 
     public void SetItems(IEnumerable<OrderEntry> items)
     {
@@ -33,10 +48,7 @@ internal sealed class DraggableOrderList : Control
         _dragIndex = -1;
         _dropIndex = -1;
         _hoverIndex = -1;
-        int totalH = _items.Count == 0
-            ? RowHeight
-            : _items.Count * RowHeight + (_items.Count - 1) * RowGap + 4;
-        Height = totalH;
+        UpdateListHeight();
         Invalidate();
     }
 

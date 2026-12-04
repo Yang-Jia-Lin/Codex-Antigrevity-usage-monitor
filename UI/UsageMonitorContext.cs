@@ -88,9 +88,9 @@ public sealed class UsageMonitorContext : ApplicationContext
         _trayIcon = new NotifyIcon
         {
             Visible = true,
-            Text = "Codex Usage Monitor",
+            Text = "AI Usage Monitor",
             ContextMenuStrip = menu,
-            Icon = TrayIconFactory.Create(null, Color.Gray)
+            Icon = TrayIconFactory.LoadAppIcon(32)
         };
         _trayIcon.MouseClick += (_, args) =>
         {
@@ -210,19 +210,6 @@ public sealed class UsageMonitorContext : ApplicationContext
     {
         _compactBar.UpdateData(_snapshot, _systemSnapshot);
         _settingsForm?.UpdatePreviewData(_snapshot, _systemSnapshot);
-
-        QuotaWindow? iconMetric = _settings.Weekly.Enabled ? _snapshot.Weekly : _snapshot.FiveHour;
-        double? iconPercent = iconMetric is null
-            ? null
-            : _settings.PercentageMode == PercentageMode.Remaining
-                ? iconMetric.RemainingPercent
-                : iconMetric.UsedPercent;
-
-        MetricSettings iconSettings = _settings.Weekly.Enabled ? _settings.Weekly : _settings.FiveHour;
-        Color color = ParseColor(iconSettings.FillColor, Color.Gray);
-        Icon? oldIcon = _trayIcon.Icon;
-        _trayIcon.Icon = TrayIconFactory.Create(iconPercent, color);
-        oldIcon?.Dispose();
 
         var tooltipParts = new List<string>();
         if (_settings.EnableCodex)
@@ -925,6 +912,30 @@ internal static class TrayIconFactory
 {
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr handle);
+
+    public static Icon LoadAppIcon(int size = 32)
+    {
+        try
+        {
+            using Stream? stream = typeof(TrayIconFactory).Assembly.GetManifestResourceStream("AIUsageMonitor.AppIcon.ico");
+            if (stream is not null)
+                return new Icon(stream, new Size(size, size));
+        }
+        catch { }
+
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+            {
+                Icon? associated = Icon.ExtractAssociatedIcon(exe);
+                if (associated is not null) return associated;
+            }
+        }
+        catch { }
+
+        return Create(null, Color.FromArgb(0, 114, 178));
+    }
 
     public static Icon Create(double? percentage, Color accent)
     {

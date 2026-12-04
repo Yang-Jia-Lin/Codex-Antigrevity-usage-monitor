@@ -288,6 +288,9 @@ public sealed class AppSettings
     public MetricPresentation GlobalPresentation { get; set; } = MetricPresentation.PercentAndBar;
     public ThemeVariant ThemeVariant { get; set; } = ThemeVariant.Light;
     public int CompactBarScalePercent { get; set; } = 100;
+    public int SettingsUiZoomPercent { get; set; } = 100;
+    public int SettingsWindowWidth { get; set; } = 880;
+    public int SettingsWindowHeight { get; set; } = 740;
     public bool ShowCompactBar { get; set; } = true;
     public string BackgroundColor { get; set; } = "#0016181C";
     public bool TransparentBackground { get; set; } = true;
@@ -352,6 +355,9 @@ public sealed class AppSettings
         GlobalPresentation = GlobalPresentation,
         ThemeVariant = ThemeVariant,
         CompactBarScalePercent = CompactBarScalePercent,
+        SettingsUiZoomPercent = SettingsUiZoomPercent,
+        SettingsWindowWidth = SettingsWindowWidth,
+        SettingsWindowHeight = SettingsWindowHeight,
         ShowCompactBar = ShowCompactBar,
         BackgroundColor = BackgroundColor,
         TransparentBackground = TransparentBackground,
@@ -538,6 +544,26 @@ public sealed class AppSettings
         int a = Array.IndexOf(PanelOrder, first), b = Array.IndexOf(PanelOrder, second);
         if (a >= 0 && b >= 0)
             (PanelOrder[a], PanelOrder[b]) = (PanelOrder[b], PanelOrder[a]);
+    }
+
+    public static void ApplyDefaultMetricColors(AppSettings settings)
+    {
+        settings.FiveHour.FillColor = "#62D6A7";
+        settings.Weekly.FillColor = "#77A8FF";
+        settings.GeminiFiveHour.FillColor = "#5AA9FF";
+        settings.GeminiWeekly.FillColor = "#A68BFF";
+        settings.ClaudeFiveHour.FillColor = "#E58E65";
+        settings.ClaudeWeekly.FillColor = "#F2C66D";
+        settings.ClaudeCodeFiveHour.FillColor = "#DF7C5B";
+        settings.ClaudeCodeWeekly.FillColor = "#C992F6";
+        settings.Cpu.FillColor = "#4CC9B0";
+        settings.Memory.FillColor = "#F5A962";
+        foreach (MetricSettings metric in settings.AllMetrics())
+        {
+            metric.LabelColor = "";
+            metric.PercentColor = "";
+            metric.ResetTimeColor = "";
+        }
     }
 
     internal static MetricSettings CopyMetric(MetricSettings source) => new()

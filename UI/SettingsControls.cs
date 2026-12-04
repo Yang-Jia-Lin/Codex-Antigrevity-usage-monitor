@@ -107,7 +107,8 @@ internal sealed class SettingsSection : GroupBox
         e.Graphics.Clear(Parent?.BackColor ?? BackColor);
         SettingsPaint.Surface(e.Graphics, ClientRectangle, BackColor);
         using var heading = new Font(Font, FontStyle.Bold);
-        TextRenderer.DrawText(e.Graphics, Text, heading, new Rectangle(18, 10, Width - 36, 26), ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        int headerH = Math.Max(26, heading.Height + 6);
+        TextRenderer.DrawText(e.Graphics, Text, heading, new Rectangle(18, 8, Width - 36, headerH), ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
     }
 }
 
@@ -156,8 +157,20 @@ internal sealed class SettingsScrollHost : Control
 
     private void ContentChanged(object? sender, EventArgs e) => RefreshLayout();
     private void ContentLayout(object? sender, LayoutEventArgs e) => RefreshLayout();
+    public event Action<int>? ZoomWheelRequested;
+
     protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); RefreshLayout(); }
-    protected override void OnMouseWheel(MouseEventArgs e) { ScrollBy(-Math.Sign(e.Delta) * Math.Max(1, SystemInformation.MouseWheelScrollLines) * 18); base.OnMouseWheel(e); }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if ((Control.ModifierKeys & Keys.Control) != 0)
+        {
+            ZoomWheelRequested?.Invoke(Math.Sign(e.Delta));
+            if (e is HandledMouseEventArgs h) h.Handled = true;
+            return;
+        }
+        ScrollBy(-Math.Sign(e.Delta) * Math.Max(1, SystemInformation.MouseWheelScrollLines) * 18);
+        base.OnMouseWheel(e);
+    }
 
     internal void ScrollBy(int delta) => SetOffset(_offset + delta);
     private void SetOffset(int value)

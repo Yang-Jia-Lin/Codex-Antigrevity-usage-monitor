@@ -19,5 +19,6 @@
   <ItemGroup>
     <Compile Remove="tests\**\*.cs" />
     <Compile Remove=".agent\**\*.cs" />
+    <EmbeddedResource Include="Resources\CodexUsageMonitor.ico" LogicalName="AIUsageMonitor.AppIcon.ico" />
   </ItemGroup>
 </Project>
