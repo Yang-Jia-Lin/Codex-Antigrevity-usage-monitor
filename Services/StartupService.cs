@@ -4,7 +4,7 @@ namespace CodexUsageMonitor.Services;
 
 public static class StartupService
 {
-    private const string RegistryValueName = "CodexUsageMonitor";
+    private const string RegistryValueName = "AIUsageMonitor";
 
     public static void Apply(bool enabled)
     {

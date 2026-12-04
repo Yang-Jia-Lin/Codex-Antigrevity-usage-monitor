@@ -57,7 +57,7 @@ internal sealed class AppearancePreview : Panel
     {
         var preview = Settings.Copy();
         preview.ShowActivityPanel = true;
-        foreach (PanelId id in new[] { PanelId.FiveHour, PanelId.Weekly, PanelId.Cpu, PanelId.Memory })
+        foreach (PanelId id in AppSettings.MetricPanelIds)
         {
             MetricSettings metric = preview.Metric(id);
             metric.Enabled = true;
@@ -205,7 +205,7 @@ internal sealed class AppearancePreview : Panel
         {
             using var fade = new SolidBrush(Color.FromArgb(158, BackColor));
             using var outline = new Pen(Color.FromArgb(95, ForeColor)) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash };
-            foreach (PanelId id in new[] { PanelId.FiveHour, PanelId.Weekly, PanelId.Cpu, PanelId.Memory })
+            foreach (PanelId id in AppSettings.MetricPanelIds)
             {
                 MetricSettings metric = _owner.Settings.Metric(id);
                 if (!metric.Enabled && panels.TryGetValue(id, out var panel))
@@ -301,13 +301,14 @@ internal sealed class AppearancePreview : Panel
                 {
                     int left = metrics.Min(panel => panel.Bounds.Left);
                     int right = metrics.Max(panel => panel.Bounds.Right);
-                    position = logicalX < left + (right - left) / 2 ? 0 : 3;
+                    position = logicalX < left + (right - left) / 2 ? 0 : AppSettings.GridColumnCount;
                 }
                 else
                 {
-                    int[] starts = metrics.GroupBy(panel => Array.IndexOf(_owner.Settings.PanelOrder, panel.Panel) % 3)
+                    int cols = AppSettings.GridColumnCount;
+                    int[] starts = metrics.GroupBy(panel => Array.IndexOf(_owner.Settings.PanelOrder, panel.Panel) % cols)
                         .OrderBy(group => group.Key).Select(group => group.Min(panel => panel.Bounds.Left)).ToArray();
-                    position = Math.Clamp(starts.Count(x => logicalX >= x), 0, 3);
+                    position = Math.Clamp(starts.Count(x => logicalX >= x), 0, cols);
                 }
                 _owner.Settings.ActivityPanelPosition = position;
                 _owner.Select(_pressed);

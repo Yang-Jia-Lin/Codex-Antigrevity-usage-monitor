@@ -7,7 +7,7 @@ internal static class AppLog
     private const long MaximumLogBytes = 1_048_576;
     private static readonly object Sync = new();
 
-    public static string LogPath => Path.Combine(SettingsStore.SettingsDirectory, "CodexUsageMonitor.log");
+    public static string LogPath => Path.Combine(SettingsStore.SettingsDirectory, "AIUsageMonitor.log");
 
     public static void Info(string message) => Write("INFO", message, null);
 

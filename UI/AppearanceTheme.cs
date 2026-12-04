@@ -31,7 +31,7 @@ internal static class AppearanceTheme
         if (SettingsForm.IsThemeDefaultBackground(settings.BackgroundColor,
             CompactBarTheme.DefaultBackground(settings.CompactBarStyle, settings.CodexPalette, settings.ThemeVariant)))
             copy.BackgroundColor = CompactBarTheme.DefaultBackground(copy.CompactBarStyle, copy.CodexPalette, variant);
-        foreach (PanelId id in new[] { PanelId.FiveHour, PanelId.Weekly, PanelId.Cpu, PanelId.Memory })
+        foreach (PanelId id in AppSettings.MetricPanelIds)
         {
             MetricSettings metric = copy.Metric(id);
             if (SettingsForm.IsThemeDefaultBackground(metric.FillColor, CompactBarTheme.DefaultFill(copy.CodexPalette, settings.ThemeVariant)))

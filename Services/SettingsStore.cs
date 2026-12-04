@@ -22,12 +22,12 @@ public static class SettingsStore
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
+        Converters = { new PanelIdJsonConverter(), new JsonStringEnumConverter() }
     };
 
     public static string SettingsDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CodexUsageMonitor");
+        "AIUsageMonitor");
 
     public static string SettingsPath => Path.Combine(SettingsDirectory, "settings.json");
 
@@ -191,6 +191,8 @@ public static class SettingsStore
 
         if (storedVersion < 3)
             settings.TransparentBackground = HasZeroAlpha(settings.BackgroundColor);
+        if (storedVersion < 4 && settings.ActivityPanelPosition == 3)
+            settings.ActivityPanelPosition = AppSettings.GridColumnCount;
         settings.SettingsVersion = AppSettings.CurrentSettingsVersion;
         settings.PanelOrder = AppSettings.NormalizePanelOrder(settings.PanelOrder);
         settings.CompactBarStyle = AppSettings.NormalizeStyle(settings.CompactBarStyle);
@@ -200,12 +202,16 @@ public static class SettingsStore
         settings.WeeklyNotificationPercent = settings.NotificationPercent(PanelId.Weekly);
         settings.FiveHourAlert ??= new();
         settings.WeeklyAlert ??= new();
+        if (string.IsNullOrWhiteSpace(settings.AgyExecutable))
+            settings.AgyExecutable = "agy";
         NormalizeAppearance(settings);
         settings.CompactBarScalePercent = Math.Clamp(settings.CompactBarScalePercent, 50, 200);
         settings.FiveHour ??= new MetricSettings();
         settings.Weekly ??= new MetricSettings { FillColor = "#77A8FF" };
-        settings.Cpu ??= new MetricSettings { FillColor = "#F2C66D" };
-        settings.Memory ??= new MetricSettings { FillColor = "#D48BFF" };
+        settings.GeminiFiveHour ??= new MetricSettings { FillColor = "#5AA9FF" };
+        settings.GeminiWeekly ??= new MetricSettings { FillColor = "#A68BFF" };
+        settings.ClaudeFiveHour ??= new MetricSettings { FillColor = "#E58E65" };
+        settings.ClaudeWeekly ??= new MetricSettings { FillColor = "#F2C66D" };
         NormalizePreset(settings.Preset1, storedVersion);
         NormalizePreset(settings.Preset2, storedVersion);
         NormalizePreset(settings.Preset3, storedVersion);
@@ -217,6 +223,8 @@ public static class SettingsStore
             return;
         if (storedVersion < 3)
             preset.TransparentBackground = HasZeroAlpha(preset.BackgroundColor);
+        if (storedVersion < 4 && preset.ActivityPanelPosition == 3)
+            preset.ActivityPanelPosition = AppSettings.GridColumnCount;
         preset.Style = AppSettings.NormalizeStyle(preset.Style);
         preset.PanelOrder = AppSettings.NormalizePanelOrder(preset.PanelOrder);
         preset.ActivityPanelPosition = AppSettings.NormalizeActivityPanelPosition(
@@ -226,8 +234,10 @@ public static class SettingsStore
         preset.ScalePercent = Math.Clamp(preset.ScalePercent, 50, 200);
         preset.FiveHour ??= new MetricSettings();
         preset.Weekly ??= new MetricSettings { FillColor = "#77A8FF" };
-        preset.Cpu ??= new MetricSettings { FillColor = "#F2C66D" };
-        preset.Memory ??= new MetricSettings { FillColor = "#D48BFF" };
+        preset.GeminiFiveHour ??= new MetricSettings { FillColor = "#5AA9FF" };
+        preset.GeminiWeekly ??= new MetricSettings { FillColor = "#A68BFF" };
+        preset.ClaudeFiveHour ??= new MetricSettings { FillColor = "#E58E65" };
+        preset.ClaudeWeekly ??= new MetricSettings { FillColor = "#F2C66D" };
     }
 
     private static bool HasZeroAlpha(string? color) =>

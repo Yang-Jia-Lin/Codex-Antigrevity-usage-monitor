@@ -35,6 +35,7 @@ public sealed partial class SettingsForm : Form
     private readonly SettingsNumericUpDown _weeklyNotificationPercent = new() { Minimum = 1, Maximum = 99, Width = 80 };
     private readonly SettingsComboBox _themeVariant = NewCombo();
     private readonly SettingsComboBox _percentageMode = NewCombo();
+    private readonly SettingsComboBox _resetTimeDisplayMode = NewCombo();
     private readonly SettingsComboBox _presetSlot = new() { Width = 125 };
     private readonly Button _presetLoadButton = new SettingsButton() { AutoSize = true };
     private readonly SettingsNumericUpDown _compactBarScale = new() { Minimum = 50, Maximum = 200, Increment = 10, Width = 72 };
@@ -43,6 +44,7 @@ public sealed partial class SettingsForm : Form
     private readonly SettingsNumericUpDown _quietHoursStart = new() { Minimum = 0, Maximum = 23, Width = 90 };
     private readonly SettingsNumericUpDown _quietHoursEnd = new() { Minimum = 0, Maximum = 23, Width = 90 };
     private readonly TextBox _codexPath = new() { Width = 420 };
+    private readonly TextBox _agyPath = new() { Width = 420 };
     private readonly Label _aboutDescription = new() { AutoSize = true, MaximumSize = new Size(460, 0) };
     private readonly Label _versionLabel = new() { AutoSize = true };
     private readonly Label _authorLabel = new() { AutoSize = true };
@@ -125,6 +127,7 @@ public sealed partial class SettingsForm : Form
         _codexPalette.Items.AddRange(PaletteNames());
         UpdateThemeVariantItems(settings.CodexPalette, settings.ThemeVariant);
         _percentageMode.Items.AddRange([T("RemainingPercent"), T("UsedPercent")]);
+        _resetTimeDisplayMode.Items.AddRange(ResetTimeDisplayModeNames());
         _presetSlot.Items.AddRange(PresetNames());
         _presetSlot.SelectedIndex = 0;
         var behavior = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 12, 0, 8), Dock = DockStyle.Top };
@@ -175,11 +178,13 @@ public sealed partial class SettingsForm : Form
         _compactBarScale.Value = Math.Clamp(settings.CompactBarScalePercent, 50, 200);
         _compactBarScaleSlider.Value = (int)_compactBarScale.Value;
         _percentageMode.SelectedIndex = settings.PercentageMode == PercentageMode.Remaining ? 0 : 1;
+        _resetTimeDisplayMode.SelectedIndex = Math.Clamp((int)settings.ResetTimeDisplayMode, 0, 3);
         _refreshSeconds.Value = Math.Clamp(settings.RefreshIntervalSeconds, 30, 1800);
         _quietHoursStart.Value = Math.Clamp(settings.QuietHoursStart, 0, 23);
         _quietHoursEnd.Value = Math.Clamp(settings.QuietHoursEnd, 0, 23);
         UpdateQuietHoursControls();
         _codexPath.Text = settings.CodexExecutable;
+        _agyPath.Text = settings.AgyExecutable;
         save.Click += (_, _) => SaveAndClose();
         _language.SelectedIndexChanged += (_, _) => ChangeLanguage();
         _previewTimer.Tick += (_, _) => FlushPreview();
@@ -247,6 +252,13 @@ public sealed partial class SettingsForm : Form
             _draft.PercentageMode = _percentageMode.SelectedIndex == 0
                 ? PercentageMode.Remaining
                 : PercentageMode.Used;
+            RaisePreview();
+        };
+        _resetTimeDisplayMode.SelectedIndexChanged += (_, _) =>
+        {
+            if (_loadingControls || _updatingLanguage || _resetTimeDisplayMode.SelectedIndex < 0)
+                return;
+            _draft.ResetTimeDisplayMode = (ResetTimeDisplayMode)Math.Clamp(_resetTimeDisplayMode.SelectedIndex, 0, 3);
             RaisePreview();
         };
         UpdateAboutText();
@@ -410,11 +422,15 @@ public sealed partial class SettingsForm : Form
         var pathLabel = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 5) };
         SetLocalizationKey(pathLabel, "CodexExecutable");
         _codexPath.Margin = new Padding(0, 0, 0, 8);
-        var hint = new Label { AutoSize = true, MaximumSize = new Size(450, 0), Margin = Padding.Empty };
+        var hint = new Label { AutoSize = true, MaximumSize = new Size(450, 0), Margin = new Padding(0, 0, 0, 12) };
         SetLocalizationKey(hint, "CodexExecutableHint");
+        var agyLabel = new Label { AutoSize = true, Text = "Antigravity CLI (agy)", Margin = new Padding(0, 0, 0, 5) };
+        _agyPath.Margin = new Padding(0, 0, 0, 4);
         fields.Controls.Add(pathLabel);
         fields.Controls.Add(_codexPath);
         fields.Controls.Add(hint);
+        fields.Controls.Add(agyLabel);
+        fields.Controls.Add(_agyPath);
         advanced.Controls.Add(fields);
         toggle.Click += (_, _) =>
         {
@@ -727,6 +743,7 @@ public sealed partial class SettingsForm : Form
         _draft.QuietHoursStart = (int)_quietHoursStart.Value;
         _draft.QuietHoursEnd = (int)_quietHoursEnd.Value;
         _draft.CodexExecutable = string.IsNullOrWhiteSpace(_codexPath.Text) ? "codex" : _codexPath.Text.Trim();
+        _draft.AgyExecutable = string.IsNullOrWhiteSpace(_agyPath.Text) ? "agy" : _agyPath.Text.Trim();
         DialogResult = DialogResult.OK;
         Close();
     }
@@ -752,6 +769,7 @@ public sealed partial class SettingsForm : Form
             ReplaceItems(_codexPalette, PaletteNames());
             UpdateThemeVariantItems(_draft.CodexPalette, _draft.ThemeVariant);
             ReplaceItems(_percentageMode, T("RemainingPercent"), T("UsedPercent"));
+            ReplaceItems(_resetTimeDisplayMode, ResetTimeDisplayModeNames());
             ReplaceItems(_presetSlot, PresetNames());
             foreach (SettingsComboBox presentation in _presentationCombos)
                 ReplaceItems(presentation, T("PercentOnly"), T("BarOnly"), T("PercentAndBar"));
@@ -964,6 +982,7 @@ public sealed partial class SettingsForm : Form
             _compactBarScale.Value = scale;
             _compactBarScaleSlider.Value = scale;
             _percentageMode.SelectedIndex = _draft.PercentageMode == PercentageMode.Remaining ? 0 : 1;
+            _resetTimeDisplayMode.SelectedIndex = Math.Clamp((int)_draft.ResetTimeDisplayMode, 0, 3);
             foreach (Action refresh in _refreshDraftEditors)
                 refresh();
         }
@@ -987,6 +1006,8 @@ public sealed partial class SettingsForm : Form
         _draft.PercentageMode = _percentageMode.SelectedIndex == 0
             ? PercentageMode.Remaining
             : PercentageMode.Used;
+        if (_resetTimeDisplayMode.SelectedIndex >= 0)
+            _draft.ResetTimeDisplayMode = (ResetTimeDisplayMode)Math.Clamp(_resetTimeDisplayMode.SelectedIndex, 0, 3);
     }
 
     private void ApplyColorTheme(CodexPalette palette, ThemeVariant theme)
@@ -1007,8 +1028,9 @@ public sealed partial class SettingsForm : Form
             theme);
         string fill = CompactBarTheme.DefaultFill(palette, theme);
         string track = CompactBarTheme.DefaultTrack(palette, theme);
-        foreach (MetricSettings metric in new[] { settings.FiveHour, settings.Weekly, settings.Cpu, settings.Memory })
+        foreach (PanelId id in AppSettings.MetricPanelIds)
         {
+            MetricSettings metric = settings.Metric(id);
             metric.LabelColor = "";
             metric.PercentColor = "";
             metric.ResetTimeColor = "";
@@ -1104,6 +1126,15 @@ public sealed partial class SettingsForm : Form
 
     private string[] PresetNames() =>
         [T("Preset1"), T("Preset2"), T("Preset3")];
+
+    private string[] ResetTimeDisplayModeNames() => _displayLanguage switch
+    {
+        AppLanguage.ChineseSimplified => ["全部显示 (三家)", "仅显示 ChatGPT", "仅显示 Antigravity", "不显示"],
+        AppLanguage.ChineseTraditional => ["全部顯示 (三家)", "僅顯示 ChatGPT", "僅顯示 Antigravity", "不顯示"],
+        AppLanguage.Japanese => ["すべて表示", "ChatGPT のみ", "Antigravity のみ", "非表示"],
+        AppLanguage.Korean => ["모두 표시", "ChatGPT만", "Antigravity만", "숨김"],
+        _ => ["Show all", "ChatGPT only", "Antigravity only", "Hide all"]
+    };
 
     private string[] ThemeNames(CodexPalette palette) =>
         CompactBarPaletteCatalog.Variants(palette)

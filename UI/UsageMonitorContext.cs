@@ -29,8 +29,10 @@ public sealed class UsageMonitorContext : ApplicationContext
     private readonly Action? _startupReady;
     private AppSettings _settings;
     private UsageSnapshot _snapshot = UsageSnapshot.Waiting;
+    private AntigravityUsageSnapshot _antigravitySnapshot = AntigravityUsageSnapshot.Empty;
     private SystemUsageSnapshot _systemSnapshot = SystemUsageSnapshot.Empty;
     private CodexAppServerClient _client;
+    private AntigravityUsageClient _agyClient;
     private UpdateRelease? _availableUpdate;
     private Version? _notifiedUpdateVersion;
     private SettingsForm? _settingsForm;
@@ -51,10 +53,12 @@ public sealed class UsageMonitorContext : ApplicationContext
         Localization.CurrentLanguage = _settings.Language;
         _ = Task.Run(Localization.WarmCache);
         _client = new CodexAppServerClient(_settings.CodexExecutable);
+        _agyClient = new AntigravityUsageClient(_settings.AgyExecutable);
         _uiDispatcher.CreateControl();
         _compactBar = new CompactBarHost(PostToUi);
         _compactBar.SettingsRequested += (_, _) => ShowSettings();
         _compactBar.RefreshRequested += async (_, _) => await RefreshAsync();
+        _compactBar.ResetTimeToggleRequested += (_, _) => ToggleResetTimeDisplay();
         _compactBar.HideRequested += (_, _) => SetCompactBarVisible(false);
         _compactBar.PositionChanged += position =>
         {
@@ -107,14 +111,12 @@ public sealed class UsageMonitorContext : ApplicationContext
             Interval = (int)TimeSpan.FromHours(6).TotalMilliseconds
         };
         _updateTimer.Tick += async (_, _) => await CheckForUpdatesAsync(showResult: false);
-        _systemSnapshot = _systemMonitor.Sample();
+        _systemSnapshot = SystemUsageSnapshot.Empty;
         _systemTimer.Start();
-        _updateTimer.Start();
         ApplySettings(startTimer: true);
         ShowSettingsRecovery(settingsLoad);
 
         _ = RefreshAsync();
-        _ = CheckForUpdatesAsync(showResult: false);
         _uiDispatcher.BeginInvoke(PrepareSettingsForm);
     }
 
@@ -126,8 +128,30 @@ public sealed class UsageMonitorContext : ApplicationContext
         _resetRefreshGate.RecordRefreshAttempt(Environment.TickCount64);
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            _snapshot = await _client.GetUsageAsync(timeout.Token);
+            using var codexTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var agyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+
+            Task<UsageSnapshot> codexTask = _client.GetUsageAsync(codexTimeout.Token);
+            Task<AntigravityUsageSnapshot> agyTask = _agyClient.GetUsageAsync(agyTimeout.Token);
+            await Task.WhenAll(codexTask, agyTask);
+
+            UsageSnapshot codexSnapshot = await codexTask;
+            AntigravityUsageSnapshot agySnapshot = await agyTask;
+
+            if (agySnapshot.HasAnyQuota)
+            {
+                _antigravitySnapshot = agySnapshot;
+            }
+            else if (_antigravitySnapshot.HasAnyQuota)
+            {
+                _antigravitySnapshot = _antigravitySnapshot with { Error = agySnapshot.Error };
+            }
+            else
+            {
+                _antigravitySnapshot = agySnapshot;
+            }
+
+            _snapshot = codexSnapshot with { Antigravity = _antigravitySnapshot };
             if (string.IsNullOrWhiteSpace(_snapshot.Error))
             {
                 _lastSuccessfulRefresh = _snapshot.UpdatedAt;
@@ -177,8 +201,11 @@ public sealed class UsageMonitorContext : ApplicationContext
 
         string fiveHour = FormatShort(_snapshot.FiveHour);
         string weekly = FormatShort(_snapshot.Weekly);
-        string basis = Localization.Text(_settings.PercentageMode == PercentageMode.Remaining ? "Remaining" : "Used");
-        string tooltip = $"Codex · 5H {fiveHour} · WK {weekly} ({basis})";
+        string gem5h = FormatShort(_antigravitySnapshot.GeminiFiveHour);
+        string gemWk = FormatShort(_antigravitySnapshot.GeminiWeekly);
+        string claude5h = FormatShort(_antigravitySnapshot.ClaudeFiveHour);
+        string claudeWk = FormatShort(_antigravitySnapshot.ClaudeWeekly);
+        string tooltip = $"Codex {fiveHour}/{weekly} · Gemini {gem5h}/{gemWk} · Claude {claude5h}/{claudeWk}";
         _trayIcon.Text = tooltip.Length <= 127 ? tooltip : tooltip[..127];
     }
 
@@ -192,7 +219,6 @@ public sealed class UsageMonitorContext : ApplicationContext
 
     private void OnSystemTimerTick()
     {
-        RefreshSystemUsage();
         long tick = Environment.TickCount64;
         if (tick - _lastActivitySampleTick >= 3000 || _lastActivitySampleTick == long.MinValue)
         {
@@ -230,28 +256,47 @@ public sealed class UsageMonitorContext : ApplicationContext
 
     private void ShowStatus()
     {
-        string message;
+        var lines = new List<string>();
         if (!string.IsNullOrWhiteSpace(_snapshot.Error))
         {
-            message = _snapshot.Error + Environment.NewLine + Environment.NewLine
-                + Localization.Text("LoginHint");
+            lines.Add($"ChatGPT (Codex): {_snapshot.Error}");
         }
         else
         {
-            message = string.Join(Environment.NewLine, new[]
-            {
-                FormatStatusLine(Localization.Text("FiveHour"), _snapshot.FiveHour),
-                FormatStatusLine(Localization.Text("Weekly"), _snapshot.Weekly),
-                $"{Localization.Text("CpuUsage")}: {FormatSystemPercent(_systemSnapshot.CpuPercent)}",
-                $"{Localization.Text("MemoryUsage")}: {FormatSystemPercent(_systemSnapshot.MemoryPercent)}",
-                $"{Localization.Text("TodayTokens")}: {(_snapshot.TodayTokens?.ToString("N0") ?? Localization.Text(_snapshot.TokenUsageStatus ?? "Unavailable"))}",
-                $"{Localization.Text("LastTokenAggregation")}: {_snapshot.LastTokenUsageDate?.ToString("yyyy-MM-dd") ?? Localization.Text("Unavailable")}",
-                $"{Localization.Text("LifetimeTokens")}: {(_snapshot.LifetimeTokens?.ToString("N0") ?? Localization.Text("Unavailable"))}",
-                $"{Localization.Text("LastUpdated")}: {_snapshot.UpdatedAt:yyyy-MM-dd HH:mm:ss}"
-            });
+            lines.Add(FormatStatusLine($"ChatGPT · {Localization.Text("FiveHour")}", _snapshot.FiveHour));
+            lines.Add(FormatStatusLine($"ChatGPT · {Localization.Text("Weekly")}", _snapshot.Weekly));
         }
 
-        MessageBox.Show(message, Localization.Text("UsageTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+        lines.Add("");
+        if (!string.IsNullOrWhiteSpace(_antigravitySnapshot.Error) && !_antigravitySnapshot.HasAnyQuota)
+        {
+            lines.Add($"Antigravity (agy): {_antigravitySnapshot.Error}");
+        }
+        else
+        {
+            lines.Add(FormatStatusLine($"Gemini · {Localization.Text("FiveHour")}", _antigravitySnapshot.GeminiFiveHour));
+            lines.Add(FormatStatusLine($"Gemini · {Localization.Text("Weekly")}", _antigravitySnapshot.GeminiWeekly));
+            lines.Add(FormatStatusLine($"Claude · {Localization.Text("FiveHour")}", _antigravitySnapshot.ClaudeFiveHour));
+            lines.Add(FormatStatusLine($"Claude · {Localization.Text("Weekly")}", _antigravitySnapshot.ClaudeWeekly));
+            if (!string.IsNullOrWhiteSpace(_antigravitySnapshot.Error))
+                lines.Add($"Antigravity: {_antigravitySnapshot.Error}");
+        }
+
+        if (string.IsNullOrWhiteSpace(_snapshot.Error))
+        {
+            lines.Add("");
+            lines.Add($"{Localization.Text("TodayTokens")}: {(_snapshot.TodayTokens?.ToString("N0") ?? Localization.Text(_snapshot.TokenUsageStatus ?? "Unavailable"))}");
+            lines.Add($"{Localization.Text("LastTokenAggregation")}: {_snapshot.LastTokenUsageDate?.ToString("yyyy-MM-dd") ?? Localization.Text("Unavailable")}");
+            lines.Add($"{Localization.Text("LifetimeTokens")}: {(_snapshot.LifetimeTokens?.ToString("N0") ?? Localization.Text("Unavailable"))}");
+        }
+
+        DateTimeOffset updated = _snapshot.UpdatedAt > _antigravitySnapshot.UpdatedAt
+            ? _snapshot.UpdatedAt
+            : _antigravitySnapshot.UpdatedAt;
+        if (updated > DateTimeOffset.MinValue)
+            lines.Add($"{Localization.Text("LastUpdated")}: {updated:yyyy-MM-dd HH:mm:ss}");
+
+        MessageBox.Show(string.Join(Environment.NewLine, lines), Localization.Text("UsageTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private void ShowQuotaAlerts()
@@ -296,6 +341,16 @@ public sealed class UsageMonitorContext : ApplicationContext
     private void ToggleCompactBar()
     {
         SetCompactBarVisible(!_settings.ShowCompactBar);
+    }
+
+    private void ToggleResetTimeDisplay()
+    {
+        _settings.ResetTimeDisplayMode = _settings.ResetTimeDisplayMode == ResetTimeDisplayMode.None
+            ? ResetTimeDisplayMode.All
+            : ResetTimeDisplayMode.None;
+        SettingsStore.Save(_settings);
+        _compactBar.Apply(_settings, _snapshot, _systemSnapshot);
+        DiscardPreparedSettingsForm();
     }
 
     private void SetCompactBarVisible(bool visible)
@@ -343,6 +398,10 @@ public sealed class UsageMonitorContext : ApplicationContext
             _settings.CodexExecutable,
             form.Result.CodexExecutable,
             StringComparison.OrdinalIgnoreCase);
+        bool agyExecutableChanged = !string.Equals(
+            _settings.AgyExecutable,
+            form.Result.AgyExecutable,
+            StringComparison.OrdinalIgnoreCase);
 
         form.Result.WindowPositionX = _settings.WindowPositionX;
         form.Result.WindowPositionY = _settings.WindowPositionY;
@@ -366,6 +425,10 @@ public sealed class UsageMonitorContext : ApplicationContext
         {
             _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
             _client = new CodexAppServerClient(_settings.CodexExecutable);
+        }
+        if (agyExecutableChanged)
+        {
+            _agyClient = new AntigravityUsageClient(_settings.AgyExecutable);
         }
 
         ApplySettings(startTimer: true);

@@ -8,16 +8,20 @@ namespace CodexUsageMonitor.UI;
 
 internal static class CompactBarRenderer
 {
-    private const int GridCellWidth = 158;
+    private const int GridCellWidth = 110;
+    private const int InlineResetWidth = 34;
     private const int GridRowHeight = 22;
+    private const int ProviderIconSlotWidth = 20;
+    private const int ProviderColumnGap = 6;
     private const int ResetLabelColumnWidth = 22;
     private const int ResetPanelWidthWithLabel = 65;
     private const int ResetPanelWidthWithoutLabel = 43;
-    private static readonly string[] LinearPanelTitles = ["5H", "WK", "CPU", "RAM"];
+    private static readonly string[] LinearPanelTitles = ["5H", "WK"];
 
     internal enum Element { Panel, Label, Bar, Percent, ResetTime, ActivityDot }
     internal sealed record HitRegion(PanelId Panel, Element Element, Rectangle Bounds);
     internal sealed record PanelLayout(PanelId Panel, Rectangle Bounds, Rectangle Content, Rectangle Reset);
+    private readonly record struct BrandBadge(ProviderBrand Brand, Rectangle Bounds, bool DrawDividerBefore, int DividerX, int DividerTop, int DividerBottom);
 
     internal static string FormatResetTime(DateTimeOffset? resetsAt, bool weekly, DateTimeOffset now)
     {
@@ -28,29 +32,53 @@ internal static class CompactBarRenderer
         return $"{Math.Max(0, (int)remaining.TotalMinutes):00}m";
     }
 
-    internal static string FormatResetTooltip(UsageSnapshot snapshot, AppLanguage language,
-        CodexActivityState? activityState = null)
+    internal static string FormatResetTooltip(
+        UsageSnapshot snapshot,
+        AppLanguage language,
+        CodexActivityState? activityState = null,
+        PercentageMode percentageMode = PercentageMode.Remaining)
     {
-        string Line(string titleKey, DateTimeOffset? resetsAt)
+        string FormatWindow(string label, QuotaWindow? window)
         {
-            string reset = resetsAt is null
-                ? Localization.Text(language, "ResetUnknown")
-                : Localization.Format(language, "ResetAt",
-                    resetsAt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
-            return $"{Localization.Text(language, titleKey)} · {reset}";
+            if (window is null)
+                return $"{label} --%";
+            double pct = percentageMode == PercentageMode.Remaining
+                ? window.RemainingPercent
+                : window.UsedPercent;
+            string pctText = $"{Math.Round(pct):0}%";
+            if (window.ResetsAt is null)
+                return $"{label} {pctText}";
+            string resetAt = Localization.Format(
+                language,
+                "ResetAt",
+                window.ResetsAt.Value.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture));
+            return $"{label} {pctText} ({resetAt})";
         }
-        string result = Line("FiveHour", snapshot.FiveHour?.ResetsAt) + Environment.NewLine
-            + Line("Weekly", snapshot.Weekly?.ResetsAt);
-        if (activityState is null)
-            return result;
-        string stateKey = activityState.Value switch
+
+        string ProviderLine(string name, QuotaWindow? fiveHour, QuotaWindow? weekly) =>
+            $"{name} · {FormatWindow("5H", fiveHour)} · {FormatWindow("WK", weekly)}";
+
+        AntigravityUsageSnapshot? agy = snapshot.Antigravity;
+        var lines = new List<string>(4)
         {
-            CodexActivityState.Working => "ActivityWorking",
-            CodexActivityState.Completed => "ActivityCompleted",
-            CodexActivityState.Interrupted => "ActivityInterrupted",
-            _ => "ActivityUnknown"
+            ProviderLine("ChatGPT", snapshot.FiveHour, snapshot.Weekly),
+            ProviderLine("Gemini", agy?.GeminiFiveHour, agy?.GeminiWeekly),
+            ProviderLine("Claude", agy?.ClaudeFiveHour, agy?.ClaudeWeekly)
         };
-        return result + Environment.NewLine + "Codex · " + Localization.Text(language, stateKey);
+
+        if (activityState is not null)
+        {
+            string stateKey = activityState.Value switch
+            {
+                CodexActivityState.Working => "ActivityWorking",
+                CodexActivityState.Completed => "ActivityCompleted",
+                CodexActivityState.Interrupted => "ActivityInterrupted",
+                _ => "ActivityUnknown"
+            };
+            lines.Add("Codex · " + Localization.Text(language, stateKey));
+        }
+
+        return string.Join(Environment.NewLine, lines);
     }
 
     internal static string FormatResetPanelText(PanelId panel, AppSettings settings, UsageSnapshot snapshot, DateTimeOffset now)
@@ -67,103 +95,208 @@ internal static class CompactBarRenderer
         return "↻ " + FormatResetTime(resetsAt, weekly, now);
     }
 
-    internal static List<PanelLayout> Layout(AppSettings settings, float scale, int taskbarHeight)
+    internal static List<PanelLayout> Layout(AppSettings settings, float scale, int taskbarHeight) =>
+        ComputeLayout(settings, scale, taskbarHeight).Panels;
+
+    private static (List<PanelLayout> Panels, List<BrandBadge> Badges) ComputeLayout(
+        AppSettings settings, float scale, int taskbarHeight)
     {
         PanelId[] order = HasCompletePanelOrder(settings.PanelOrder)
             ? settings.PanelOrder
             : AppSettings.NormalizePanelOrder(settings.PanelOrder);
-        var result = new List<PanelLayout>(6);
+        var result = new List<PanelLayout>(AppSettings.GridSlotCount + 1);
+        var badges = new List<BrandBadge>(AppSettings.GridColumnCount);
+
         bool rows = settings.CompactBarStyle == CompactBarStyle.CompactRows;
         bool gauges = settings.CompactBarStyle == CompactBarStyle.CircularGauges;
         bool icons = settings.CompactBarStyle == CompactBarStyle.MinimalIcons;
+
         int width = settings.CompactBarStyle switch
         {
-            CompactBarStyle.CompactRows => S(250, scale),
+            CompactBarStyle.CompactRows => S(226, scale),
             CompactBarStyle.CircularGauges => Math.Max(S(50, scale), (int)Math.Round(taskbarHeight * 1.15)),
-            CompactBarStyle.MinimalIcons => S(74, scale),
-            CompactBarStyle.Cards or CompactBarStyle.RoundedCapsules or CompactBarStyle.LabelBoxes => S(164, scale),
+            CompactBarStyle.MinimalIcons => S(72, scale),
+            CompactBarStyle.Cards or CompactBarStyle.RoundedCapsules or CompactBarStyle.LabelBoxes => S(124, scale),
             _ => S(GridCellWidth, scale)
         };
         int height = settings.CompactBarStyle switch
         {
             CompactBarStyle.CircularGauges => taskbarHeight,
             CompactBarStyle.MinimalIcons => S(48, scale),
-            CompactBarStyle.Cards => S(28, scale),
-            CompactBarStyle.RoundedCapsules => S(27, scale),
-            _ => S(22, scale)
+            CompactBarStyle.Cards => S(26, scale),
+            CompactBarStyle.RoundedCapsules => S(25, scale),
+            _ => S(GridRowHeight, scale)
         };
-        bool firstRow = IsPanelVisible(settings, order[0])
-                        || IsPanelVisible(settings, order[1])
-                        || IsPanelVisible(settings, order[2]);
-        int[] rowX = [S(2, scale), S(2, scale)];
-        int offset = S(2, scale);
-        for (int slot = 0; slot < order.Length; slot++)
+
+        int cols = AppSettings.GridColumnCount;
+        int outerPad = S(2, scale);
+        int rowGap = S(2, scale);
+
+        if (rows || gauges || icons)
         {
-            PanelId id = order[slot];
-            if (!IsPanelVisible(settings, id))
-                continue;
-            int row = slot / 3;
-            int x, y, panelWidth;
-            if (IsResetPanel(id))
+            int offset = outerPad;
+            for (int slot = 0; slot < order.Length; slot++)
             {
-                int textWidth = settings.Metric(id).ShowResetTimeLabel
-                    ? ResetPanelWidthWithLabel
-                    : ResetPanelWidthWithoutLabel;
-                panelWidth = S(textWidth, scale);
+                PanelId id = order[slot];
+                if (!IsPanelVisible(settings, id))
+                    continue;
+                int panelWidth = IsResetPanel(id)
+                    ? S(settings.Metric(id).ShowResetTimeLabel ? ResetPanelWidthWithLabel : ResetPanelWidthWithoutLabel, scale)
+                    : width;
+                int x, y;
+                if (rows)
+                {
+                    x = outerPad;
+                    y = offset;
+                    offset += height + rowGap;
+                }
+                else
+                {
+                    x = offset;
+                    y = outerPad;
+                    offset += panelWidth + S(4, scale);
+                }
+                var bounds = new Rectangle(x, y, panelWidth, height);
+                result.Add(new(id, bounds, bounds, IsResetPanel(id) ? bounds : Rectangle.Empty));
             }
-            else panelWidth = width;
-            if (rows) { x = S(2, scale); y = offset; offset += height + S(2, scale); }
-            else if (gauges || icons) { x = offset; y = S(2, scale); offset += panelWidth + S(4, scale); }
-            else
-            {
-                x = rowX[row];
-                y = S(2, scale) + (row == 1 && firstRow ? height + S(2, scale) : 0);
-                rowX[row] += panelWidth + S(4, scale);
-            }
-            var bounds = new Rectangle(x, y, panelWidth, height);
-            result.Add(new(id, bounds, bounds, IsResetPanel(id) ? bounds : Rectangle.Empty));
         }
+        else
+        {
+            bool firstRowVisible = false;
+            for (int c = 0; c < cols; c++)
+                firstRowVisible |= IsPanelVisible(settings, order[c]);
+
+            int cursorX = outerPad;
+            int visibleProviderColCount = 0;
+            int iconSlotWidth = S(ProviderIconSlotWidth, scale);
+            int iconInnerGap = S(1, scale);
+            int colGap = S(ProviderColumnGap, scale);
+            int resetGap = S(4, scale);
+
+            for (int col = 0; col < cols; col++)
+            {
+                PanelId topId = order[col];
+                PanelId bottomId = order[col + cols];
+                bool topVisible = IsPanelVisible(settings, topId);
+                bool bottomVisible = IsPanelVisible(settings, bottomId);
+                if (!topVisible && !bottomVisible)
+                    continue;
+
+                int topWidth = topVisible ? MeasureGridPanelWidth(settings, topId, width, scale) : 0;
+                int bottomWidth = bottomVisible ? MeasureGridPanelWidth(settings, bottomId, width, scale) : 0;
+                int colCellWidth = Math.Max(topWidth, bottomWidth);
+
+                ProviderBrand? topBrand = topVisible ? BrandFor(topId) : null;
+                ProviderBrand? bottomBrand = bottomVisible ? BrandFor(bottomId) : null;
+                bool hasProvider = topBrand is not null || bottomBrand is not null;
+
+                int dividerX = cursorX - colGap / 2;
+                bool drawDivider = hasProvider && visibleProviderColCount > 0;
+                if (hasProvider)
+                    visibleProviderColCount++;
+
+                int contentX = cursorX;
+                if (hasProvider)
+                {
+                    int topY = outerPad;
+                    int bottomY = outerPad + (firstRowVisible ? height + rowGap : 0);
+                    int colTop = topVisible ? topY : bottomY;
+                    int colBottom = bottomVisible ? bottomY + height : topY + height;
+                    int colHeight = Math.Max(height, colBottom - colTop);
+
+                    if (topBrand is not null && bottomBrand is not null && topBrand != bottomBrand)
+                    {
+                        badges.Add(new(topBrand.Value, new Rectangle(cursorX, topY, iconSlotWidth, height),
+                            drawDivider, dividerX, colTop + S(4, scale), colBottom - S(4, scale)));
+                        badges.Add(new(bottomBrand.Value, new Rectangle(cursorX, bottomY, iconSlotWidth, height),
+                            false, 0, 0, 0));
+                    }
+                    else
+                    {
+                        ProviderBrand brand = topBrand ?? bottomBrand!.Value;
+                        badges.Add(new(brand, new Rectangle(cursorX, colTop, iconSlotWidth, colHeight),
+                            drawDivider, dividerX, colTop + S(4, scale), colBottom - S(4, scale)));
+                    }
+
+                    contentX += iconSlotWidth + iconInnerGap;
+                }
+
+                if (topVisible)
+                {
+                    var bounds = new Rectangle(contentX, outerPad, topWidth, height);
+                    result.Add(new(topId, bounds, bounds, IsResetPanel(topId) ? bounds : Rectangle.Empty));
+                }
+
+                if (bottomVisible)
+                {
+                    int y = outerPad + (firstRowVisible ? height + rowGap : 0);
+                    var bounds = new Rectangle(contentX, y, bottomWidth, height);
+                    result.Add(new(bottomId, bounds, bounds, IsResetPanel(bottomId) ? bounds : Rectangle.Empty));
+                }
+
+                bool isResetCol = (!hasProvider) && ((topVisible && IsResetPanel(topId)) || (bottomVisible && IsResetPanel(bottomId)));
+                cursorX = contentX + colCellWidth + (isResetCol ? resetGap : colGap);
+            }
+        }
+
         if (!settings.ShowActivityPanel)
-            return result;
+            return (result, badges);
 
         int activityWidth = S(12, scale);
         int activityGap = S(4, scale);
         int position = AppSettings.NormalizeActivityPanelPosition(
             settings.CompactBarStyle, settings.ActivityPanelPosition);
+        int activityHeight = result.Count > 0
+            ? Math.Max(S(GridRowHeight * 2 + 2, scale), result.Max(p => p.Bounds.Bottom) - outerPad)
+            : S(GridRowHeight * 2 + 2, scale);
+
         if (rows)
         {
             int x = position == 0 || result.Count == 0
-                ? S(2, scale)
+                ? outerPad
                 : result.Max(panel => panel.Bounds.Right) + activityGap;
             if (position == 0)
                 result = result.Select(panel => MoveX(panel, activityWidth + activityGap)).ToList();
             result.Add(new(PanelId.CodexActivity,
-                new Rectangle(x, S(2, scale), activityWidth, S(GridRowHeight * 2 + 2, scale)),
+                new Rectangle(x, outerPad, activityWidth, S(GridRowHeight * 2 + 2, scale)),
                 Rectangle.Empty, Rectangle.Empty));
-            return result;
+            return (result, badges);
         }
 
-        int insertionX = S(2, scale);
+        int insertionX = outerPad;
         if (position > 0)
         {
-            PanelId[] sourceOrder = order;
             insertionX = result
-                .Where(panel => Array.IndexOf(sourceOrder, panel.Panel) % 3 < position)
+                .Where(panel => Array.IndexOf(order, panel.Panel) % cols < position)
                 .Select(panel => panel.Bounds.Right)
-                .DefaultIfEmpty(S(2, scale))
+                .DefaultIfEmpty(outerPad)
                 .Max() + activityGap;
         }
         int delta = activityWidth + activityGap;
         result = result.Select(panel =>
         {
             int slot = Array.IndexOf(order, panel.Panel);
-            return slot >= 0 && slot % 3 >= position ? MoveX(panel, delta) : panel;
+            return slot >= 0 && slot % cols >= position ? MoveX(panel, delta) : panel;
         }).ToList();
+        badges = badges.Select(badge => badge.Bounds.X >= insertionX - S(2, scale)
+            ? badge with
+            {
+                Bounds = new Rectangle(badge.Bounds.X + delta, badge.Bounds.Y, badge.Bounds.Width, badge.Bounds.Height),
+                DividerX = badge.DrawDividerBefore ? badge.DividerX + delta : badge.DividerX
+            }
+            : badge).ToList();
+
         result.Add(new(PanelId.CodexActivity,
-            new Rectangle(insertionX, S(2, scale), activityWidth,
-                S(GridRowHeight * 2 + 2, scale)),
+            new Rectangle(insertionX, outerPad, activityWidth, activityHeight),
             Rectangle.Empty, Rectangle.Empty));
-        return result;
+        return (result, badges);
+    }
+
+    private static int MeasureGridPanelWidth(AppSettings settings, PanelId id, int metricWidth, float scale)
+    {
+        if (IsResetPanel(id))
+            return S(settings.Metric(id).ShowResetTimeLabel ? ResetPanelWidthWithLabel : ResetPanelWidthWithoutLabel, scale);
+        return metricWidth + (settings.ShouldShowResetTime(id) ? S(InlineResetWidth, scale) : 0);
     }
 
     private static PanelLayout MoveX(PanelLayout panel, int delta) => panel with
@@ -175,17 +308,17 @@ internal static class CompactBarRenderer
 
     private static bool HasCompletePanelOrder(PanelId[]? order)
     {
-        if (order is not { Length: 6 })
+        if (order is not { Length: AppSettings.GridSlotCount })
             return false;
         int seen = 0;
         foreach (PanelId id in order)
         {
             int value = (int)id;
-            if ((uint)value >= 6u || (seen & (1 << value)) != 0)
+            if ((uint)value >= AppSettings.GridSlotCount || (seen & (1 << value)) != 0)
                 return false;
             seen |= 1 << value;
         }
-        return seen == 0b11_1111;
+        return seen == ((1 << AppSettings.GridSlotCount) - 1);
     }
 
     internal static bool IsResetPanel(PanelId id) => id is PanelId.FiveHourReset or PanelId.WeeklyReset;
@@ -193,7 +326,7 @@ internal static class CompactBarRenderer
     internal static bool IsPanelVisible(AppSettings settings, PanelId id) => id == PanelId.CodexActivity
         ? settings.ShowActivityPanel
         : IsResetPanel(id)
-        ? settings.Metric(id).ShowResetTime : settings.Metric(id).Enabled;
+        ? false : settings.Metric(id).Enabled;
 
     public static Size CalculateSize(AppSettings settings, float scale, int taskbarHeight)
         => CalculateSize(Layout(settings, scale, taskbarHeight), scale);
@@ -221,15 +354,39 @@ internal static class CompactBarRenderer
     {
         if (!themeResolved)
             settings = AppearanceTheme.Resolve(settings);
-        MetricVisual[] metrics = Metrics(settings, snapshot, systemUsage);
+        MetricVisual[] metrics = Metrics(settings, snapshot);
         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         graphics.TextContrast = 0;
         DrawBackground(graphics, size, settings, metrics, scale);
         int gaugeHeight = Math.Max(1, size.Height - S(4, scale));
         using var primaryFont = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Point);
-        int maxLinearTitleWidth = Math.Max(S(29, scale), LinearPanelTitles.Max(title =>
+        int maxLinearTitleWidth = Math.Max(S(21, scale), LinearPanelTitles.Max(title =>
             MeasureThemeTextWidth(graphics, title, primaryFont)));
-        foreach (var panel in Layout(settings, scale, gaugeHeight))
+
+        var (panels, badges) = ComputeLayout(settings, scale, gaugeHeight);
+
+        bool lightTheme = CompactBarTheme.IsLight(settings.ThemeVariant);
+        Color foreground = CompactBarTheme.Foreground(settings.CodexPalette, settings.ThemeVariant);
+
+        foreach (BrandBadge badge in badges)
+        {
+            if (badge.DrawDividerBefore)
+            {
+                using var dividerPen = new Pen(Color.FromArgb(lightTheme ? 38 : 42, foreground), Math.Max(1f, scale));
+                graphics.DrawLine(dividerPen, badge.DividerX, badge.DividerTop, badge.DividerX, badge.DividerBottom);
+            }
+            int iconSize = Math.Min(
+                Math.Max(S(12, scale), badge.Bounds.Width - S(4, scale)),
+                Math.Max(S(12, scale), Math.Min(S(16, scale), badge.Bounds.Height - S(4, scale))));
+            var iconRect = new Rectangle(
+                badge.Bounds.X + (badge.Bounds.Width - iconSize) / 2,
+                badge.Bounds.Y + (badge.Bounds.Height - iconSize) / 2,
+                iconSize,
+                iconSize);
+            DrawProviderBrandIcon(graphics, badge.Brand, iconRect, lightTheme, scale);
+        }
+
+        foreach (var panel in panels)
         {
             regions?.Add(new(panel.Panel, Element.Panel, panel.Bounds));
             void Hit(Element element, Rectangle bounds) => regions?.Add(new(panel.Panel, element, bounds));
@@ -243,9 +400,7 @@ internal static class CompactBarRenderer
             {
                 MetricSettings resetSettings = settings.Metric(panel.Panel);
                 string resetText = FormatResetCountdown(panel.Panel, snapshot, DateTimeOffset.Now);
-                Color resetColor = HexColor.ParseOrDefault(resetSettings.ResetTimeColor,
-                    CompactBarTheme.Foreground(settings.CodexPalette, settings.ThemeVariant));
-                // GDI+ keeps the countdown glyphs and their panel width on the same DPI scale.
+                Color resetColor = HexColor.ParseOrDefault(resetSettings.ResetTimeColor, foreground);
                 Rectangle timeBounds = panel.Bounds;
                 if (resetSettings.ShowResetTimeLabel)
                 {
@@ -292,11 +447,11 @@ internal static class CompactBarRenderer
                 graphics.TranslateTransform(panel.Content.X, panel.Content.Y - S(4, scale));
                 DrawCompactRows(graphics, [metric], scale, settings.ThemeVariant, settings.CodexPalette);
                 graphics.Restore(state);
-                Hit(Element.Label, new Rectangle(panel.Content.X, panel.Content.Y, S(70, scale), panel.Content.Height));
+                Hit(Element.Label, new Rectangle(panel.Content.X, panel.Content.Y, S(58, scale), panel.Content.Height));
                 if (metric.Settings.Presentation != MetricPresentation.PercentOnly)
-                    Hit(Element.Bar, new Rectangle(panel.Content.X + S(74, scale), panel.Content.Y, S(129, scale), panel.Content.Height));
+                    Hit(Element.Bar, new Rectangle(panel.Content.X + S(62, scale), panel.Content.Y, S(118, scale), panel.Content.Height));
                 if (metric.Settings.Presentation != MetricPresentation.BarOnly)
-                    Hit(Element.Percent, new Rectangle(panel.Content.X + S(207, scale), panel.Content.Y, S(42, scale), panel.Content.Height));
+                    Hit(Element.Percent, new Rectangle(panel.Content.X + S(184, scale), panel.Content.Y, S(42, scale), panel.Content.Height));
             }
             else
             {
@@ -318,9 +473,24 @@ internal static class CompactBarRenderer
 
     internal static string PanelTitle(PanelId id) => id switch
     {
-        PanelId.FiveHour => "5H", PanelId.Weekly => "WK", PanelId.Cpu => "CPU",
-        PanelId.FiveHourReset => "5H ↻", PanelId.WeeklyReset => "WK ↻",
-        PanelId.CodexActivity => "Codex", _ => "RAM"
+        PanelId.FiveHour => "ChatGPT 5H",
+        PanelId.Weekly => "ChatGPT WK",
+        PanelId.GeminiFiveHour => "Gemini 5H",
+        PanelId.GeminiWeekly => "Gemini WK",
+        PanelId.ClaudeFiveHour => "Claude 5H",
+        PanelId.ClaudeWeekly => "Claude WK",
+        PanelId.FiveHourReset => "5H ↻",
+        PanelId.WeeklyReset => "WK ↻",
+        PanelId.CodexActivity => "Codex",
+        _ => "WK"
+    };
+
+    private static ProviderBrand? BrandFor(PanelId id) => id switch
+    {
+        PanelId.FiveHour or PanelId.Weekly => ProviderBrand.ChatGpt,
+        PanelId.GeminiFiveHour or PanelId.GeminiWeekly => ProviderBrand.Gemini,
+        PanelId.ClaudeFiveHour or PanelId.ClaudeWeekly => ProviderBrand.Claude,
+        _ => null
     };
 
     private static Rectangle DrawActivity(Graphics graphics, Rectangle bounds, AppSettings settings,
@@ -375,28 +545,29 @@ internal static class CompactBarRenderer
         return Color.FromArgb((int)Math.Round(color.A * 72d / 255d), color);
     }
 
-    private static MetricVisual[] Metrics(
-        AppSettings settings,
-        UsageSnapshot? snapshot,
-        SystemUsageSnapshot? systemUsage)
+    private static MetricVisual[] Metrics(AppSettings settings, UsageSnapshot? snapshot)
     {
-        double? fiveHour = snapshot?.FiveHour is null
+        double? PercentOf(QuotaWindow? window) => window is null
             ? null
             : settings.PercentageMode == PercentageMode.Remaining
-                ? snapshot.FiveHour.RemainingPercent
-                : snapshot.FiveHour.UsedPercent;
-        double? weekly = snapshot?.Weekly is null
-            ? null
-            : settings.PercentageMode == PercentageMode.Remaining
-                ? snapshot.Weekly.RemainingPercent
-                : snapshot.Weekly.UsedPercent;
+                ? window.RemainingPercent
+                : window.UsedPercent;
 
+        AntigravityUsageSnapshot? agy = snapshot?.Antigravity;
         return
         [
-            new MetricVisual(0, "5H", fiveHour, settings.FiveHour, MetricIcon.Hourglass),
-            new MetricVisual(1, "WK", weekly, settings.Weekly, MetricIcon.Calendar),
-            new MetricVisual(2, "CPU", systemUsage?.CpuPercent, settings.Cpu, MetricIcon.Cpu),
-            new MetricVisual(3, "RAM", systemUsage?.MemoryPercent, settings.Memory, MetricIcon.Memory)
+            new MetricVisual(0, "5H", PercentOf(snapshot?.FiveHour), settings.FiveHour, ProviderBrand.ChatGpt,
+                snapshot?.FiveHour?.ResetsAt, false, settings.ShouldShowResetTime(PanelId.FiveHour)),
+            new MetricVisual(1, "WK", PercentOf(snapshot?.Weekly), settings.Weekly, ProviderBrand.ChatGpt,
+                snapshot?.Weekly?.ResetsAt, true, settings.ShouldShowResetTime(PanelId.Weekly)),
+            new MetricVisual(2, "5H", PercentOf(agy?.GeminiFiveHour), settings.GeminiFiveHour, ProviderBrand.Gemini,
+                agy?.GeminiFiveHour?.ResetsAt, false, settings.ShouldShowResetTime(PanelId.GeminiFiveHour)),
+            new MetricVisual(3, "WK", PercentOf(agy?.GeminiWeekly), settings.GeminiWeekly, ProviderBrand.Gemini,
+                agy?.GeminiWeekly?.ResetsAt, true, settings.ShouldShowResetTime(PanelId.GeminiWeekly)),
+            new MetricVisual(4, "5H", PercentOf(agy?.ClaudeFiveHour), settings.ClaudeFiveHour, ProviderBrand.Claude,
+                agy?.ClaudeFiveHour?.ResetsAt, false, settings.ShouldShowResetTime(PanelId.ClaudeFiveHour)),
+            new MetricVisual(5, "WK", PercentOf(agy?.ClaudeWeekly), settings.ClaudeWeekly, ProviderBrand.Claude,
+                agy?.ClaudeWeekly?.ResetsAt, true, settings.ShouldShowResetTime(PanelId.ClaudeWeekly))
         ];
     }
 
@@ -419,7 +590,7 @@ internal static class CompactBarRenderer
         if (settings.CompactBarStyle == CompactBarStyle.Gradient)
         {
             Color left = MetricColor(metrics[0], Color.FromArgb(52, 130, 150));
-            Color right = MetricColor(metrics[3], Color.FromArgb(90, 68, 170));
+            Color right = MetricColor(metrics[^1], Color.FromArgb(90, 68, 170));
             bool lightTheme = CompactBarTheme.IsLight(settings.ThemeVariant);
             Color baseColor = lightTheme
                 ? Color.FromArgb(244, 247, 250)
@@ -479,12 +650,9 @@ internal static class CompactBarRenderer
         int measuredTitleWidth = MeasureThemeTextWidth(graphics, metric.Title, font);
         int graphStartX = bounds.X + maxTitleWidth + (style switch
         {
-            LinearStyle.Cards => S(5, scale) + S(18, scale) + S(5, scale),
-            LinearStyle.LabelBoxes => S(1, scale) + S(10, scale) + S(5, scale),
-            _ => S(5, scale) + S(5, scale)
+            LinearStyle.LabelBoxes => S(1, scale) + S(8, scale) + S(4, scale),
+            _ => S(3, scale) + S(4, scale)
         });
-        if (metric.Slot < 2)
-            graphStartX -= S(6, scale);
         int contentX;
 
         if (style == LinearStyle.LabelBoxes)
@@ -492,23 +660,18 @@ internal static class CompactBarRenderer
             var label = new Rectangle(
                 bounds.X + S(1, scale),
                 bounds.Y + S(1, scale),
-                measuredTitleWidth + S(10, scale),
+                measuredTitleWidth + S(8, scale),
                 bounds.Height - S(2, scale));
             using (var labelBackground = new SolidBrush(Color.FromArgb(48, fillColor.R, fillColor.G, fillColor.B)))
             using (GraphicsPath labelPath = Rounded(label, S(4, scale)))
                 graphics.FillPath(labelBackground, labelPath);
             DrawCenteredText(graphics, metric.Title, font, titleBrush, label);
-            contentX = Math.Max(label.Right + S(5, scale), graphStartX);
+            contentX = Math.Max(label.Right + S(4, scale), graphStartX);
         }
         else
         {
-            contentX = bounds.X + S(5, scale);
-            if (style == LinearStyle.Cards)
-            {
-                DrawIcon(graphics, metric.Icon, new Rectangle(contentX, bounds.Y + S(6, scale), S(13, scale), S(13, scale)), titleColor, scale);
-                contentX += S(18, scale);
-            }
-            int titleWidth = measuredTitleWidth + S(5, scale);
+            contentX = bounds.X + S(3, scale);
+            int titleWidth = measuredTitleWidth + S(4, scale);
             var titleBounds = new Rectangle(contentX, bounds.Y, titleWidth, bounds.Height);
             DrawThemeText(graphics, metric.Title, font,
                 titleBounds, titleBrush.Color,
@@ -518,11 +681,28 @@ internal static class CompactBarRenderer
         }
 
         hit?.Invoke(Element.Label, new Rectangle(bounds.X, bounds.Y, contentX - bounds.X, bounds.Height));
-        // Measure the value as in the original compact bar. A longer value
-        // takes space from the track, while hiding it leaves that space reserved.
+        int resetSlotWidth = metric.ShowResetTime ? S(InlineResetWidth, scale) : 0;
+        int metricRight = bounds.Right - resetSlotWidth;
+        if (metric.ShowResetTime)
+        {
+            string resetText = metric.ResetsAt is null
+                ? "--"
+                : "↻" + FormatResetTime(metric.ResetsAt, metric.IsWeekly, DateTimeOffset.Now);
+            Color baseForeground = CompactBarTheme.Foreground(palette, theme);
+            Color defaultResetColor = Color.FromArgb(metric.ResetsAt is null ? 115 : 185, baseForeground);
+            Color resetColor = HexColor.ParseOrDefault(metric.Settings.ResetTimeColor, defaultResetColor);
+            using var resetFont = new Font("Segoe UI", 8.25f, FontStyle.Bold, GraphicsUnit.Point);
+            var resetBounds = new Rectangle(metricRight + S(2, scale), bounds.Y,
+                Math.Max(1, resetSlotWidth - S(3, scale)), bounds.Height);
+            DrawThemeText(graphics, resetText, resetFont, resetBounds, resetColor,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            hit?.Invoke(Element.ResetTime, resetBounds);
+        }
+
         int valueWidth = MeasureThemeTextWidth(graphics, percentText, font) + S(4, scale);
-        var valueBounds = new Rectangle(bounds.Right - valueWidth, bounds.Y,
-            valueWidth - S(3, scale), bounds.Height);
+        var valueBounds = new Rectangle(metricRight - valueWidth, bounds.Y,
+            valueWidth - S(2, scale), bounds.Height);
         if (metric.Settings.Presentation != MetricPresentation.BarOnly)
         {
             DrawThemeText(graphics, percentText, font, valueBounds, textBrush.Color,
@@ -533,7 +713,7 @@ internal static class CompactBarRenderer
         if (metric.Settings.Presentation != MetricPresentation.PercentOnly)
         {
             var track = new Rectangle(contentX, bounds.Y + (bounds.Height - S(6, scale)) / 2,
-                Math.Max(S(8, scale), bounds.Right - contentX - valueWidth - S(4, scale)), S(6, scale));
+                Math.Max(S(8, scale), metricRight - contentX - valueWidth - S(3, scale)), S(6, scale));
             hit?.Invoke(Element.Bar, new Rectangle(track.X, bounds.Y, track.Width, bounds.Height));
             DrawTrack(graphics, track, metric.Percent, trackColor, fillColor, style == LinearStyle.Neon, scale);
         }
@@ -578,6 +758,7 @@ internal static class CompactBarRenderer
 
     private static void DrawCompactRows(Graphics graphics, MetricVisual[] metrics, float scale, ThemeVariant theme, CodexPalette palette)
     {
+        bool lightTheme = CompactBarTheme.IsLight(theme);
         int row = 0;
         foreach (MetricVisual metric in metrics.Where(metric => metric.Settings.Enabled))
         {
@@ -586,22 +767,20 @@ internal static class CompactBarRenderer
             Color track = CompactBarTheme.Track(metric.Settings.TrackColor, palette, theme);
             Color textColor = CompactBarTheme.Foreground(palette, theme);
             using var font = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Point);
-            using var boldFont = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Point);
-            using var textBrush = new SolidBrush(textColor);
-            DrawIcon(graphics, metric.Icon, new Rectangle(S(6, scale), y + S(3, scale), S(14, scale), S(14, scale)), textColor, scale);
+            DrawProviderBrandIcon(graphics, metric.Brand, new Rectangle(S(5, scale), y + S(3, scale), S(14, scale), S(14, scale)), lightTheme, scale);
             using var labelBrush = new SolidBrush(HexColor.ParseOrDefault(metric.Settings.LabelColor, textColor));
             using var percentBrush = new SolidBrush(HexColor.ParseOrDefault(metric.Settings.PercentColor, textColor));
-            graphics.DrawString(metric.Title, font, labelBrush, S(27, scale), y);
+            graphics.DrawString(metric.Title, font, labelBrush, S(24, scale), y);
 
-            int trackX = S(74, scale);
+            int trackX = S(62, scale);
             int valueWidth = S(42, scale);
             if (metric.Settings.Presentation != MetricPresentation.PercentOnly)
             {
-                var trackBounds = new Rectangle(trackX, y + S(7, scale), S(245, scale) - trackX - valueWidth, S(6, scale));
+                var trackBounds = new Rectangle(trackX, y + S(7, scale), S(222, scale) - trackX - valueWidth, S(6, scale));
                 DrawTrack(graphics, trackBounds, metric.Percent, track, color, false, scale);
             }
             if (metric.Settings.Presentation != MetricPresentation.BarOnly)
-                graphics.DrawString(PercentText(metric.Percent), boldFont, percentBrush, S(207, scale), y);
+                graphics.DrawString(PercentText(metric.Percent), font, percentBrush, S(184, scale), y);
             row++;
         }
     }
@@ -612,19 +791,19 @@ internal static class CompactBarRenderer
         int index = 0;
         foreach (MetricVisual metric in metrics.Where(metric => metric.Settings.Enabled))
         {
-            int x = S(5 + index * 74, scale);
+            int x = S(5 + index * 72, scale);
             Color color = MetricColor(metric, Color.CornflowerBlue);
             using var font = new Font("Segoe UI", 9f, FontStyle.Bold, GraphicsUnit.Point);
             using var boldFont = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Point);
             Color textColor = CompactBarTheme.Foreground(palette, theme);
             using var titleBrush = new SolidBrush(HexColor.ParseOrDefault(metric.Settings.LabelColor, textColor));
             using var valueBrush = new SolidBrush(HexColor.ParseOrDefault(metric.Settings.PercentColor, color));
-            DrawIcon(graphics, metric.Icon, new Rectangle(x, S(7, scale), S(14, scale), S(14, scale)), color, scale);
+            DrawProviderBrandIcon(graphics, metric.Brand, new Rectangle(x, S(6, scale), S(14, scale), S(14, scale)), lightTheme, scale);
             graphics.DrawString(metric.Title, font, titleBrush, x + S(19, scale), S(4, scale));
             if (metric.Settings.Presentation != MetricPresentation.BarOnly)
                 graphics.DrawString(PercentText(metric.Percent), boldFont, valueBrush, x + S(18, scale), S(24, scale));
             if (metric.Settings.Presentation != MetricPresentation.PercentOnly)
-                DrawTrack(graphics, new Rectangle(x + S(4, scale), S(42, scale), S(62, scale), S(4, scale)), metric.Percent,
+                DrawTrack(graphics, new Rectangle(x + S(4, scale), S(42, scale), S(60, scale), S(4, scale)), metric.Percent,
                     CompactBarTheme.Track(metric.Settings.TrackColor, palette, theme), color, false, scale);
             if (index > 0)
             {
@@ -667,45 +846,162 @@ internal static class CompactBarRenderer
         graphics.FillPath(fillBrush, fillPath);
     }
 
-    private static void DrawIcon(
+    private static void DrawProviderBrandIcon(
         Graphics graphics,
-        MetricIcon icon,
+        ProviderBrand brand,
         Rectangle bounds,
-        Color color,
+        bool lightTheme,
         float scale)
     {
-        using var pen = new Pen(color, Math.Max(1f, 1.3f * scale));
-        int cx = bounds.X + bounds.Width / 2;
-        int cy = bounds.Y + bounds.Height / 2;
-        switch (icon)
+        SmoothingMode prevSmoothing = graphics.SmoothingMode;
+        PixelOffsetMode prevPixel = graphics.PixelOffsetMode;
+        graphics.SmoothingMode = SmoothingMode.HighQuality;
+        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        try
         {
-            case MetricIcon.Hourglass:
-                graphics.DrawLine(pen, bounds.Left + 2, bounds.Top + 1, bounds.Right - 2, bounds.Top + 1);
-                graphics.DrawLine(pen, bounds.Left + 2, bounds.Bottom - 1, bounds.Right - 2, bounds.Bottom - 1);
-                graphics.DrawLine(pen, bounds.Left + 3, bounds.Top + 2, bounds.Right - 3, bounds.Bottom - 2);
-                graphics.DrawLine(pen, bounds.Right - 3, bounds.Top + 2, bounds.Left + 3, bounds.Bottom - 2);
-                break;
-            case MetricIcon.Calendar:
-                graphics.DrawRectangle(pen, bounds.Left + 1, bounds.Top + 3, bounds.Width - 3, bounds.Height - 5);
-                graphics.DrawLine(pen, bounds.Left + 2, bounds.Top + 6, bounds.Right - 2, bounds.Top + 6);
-                graphics.DrawLine(pen, bounds.Left + 4, bounds.Top + 1, bounds.Left + 4, bounds.Top + 4);
-                graphics.DrawLine(pen, bounds.Right - 4, bounds.Top + 1, bounds.Right - 4, bounds.Top + 4);
-                break;
-            case MetricIcon.Cpu:
-                graphics.DrawRectangle(pen, bounds.Left + 3, bounds.Top + 3, bounds.Width - 7, bounds.Height - 7);
-                for (int offset = 3; offset <= bounds.Width - 4; offset += Math.Max(3, bounds.Width / 3))
-                {
-                    graphics.DrawLine(pen, bounds.Left + offset, bounds.Top, bounds.Left + offset, bounds.Top + 3);
-                    graphics.DrawLine(pen, bounds.Left + offset, bounds.Bottom - 3, bounds.Left + offset, bounds.Bottom);
-                }
-                break;
-            case MetricIcon.Memory:
-                graphics.DrawRectangle(pen, bounds.Left + 1, bounds.Top + 3, bounds.Width - 3, bounds.Height - 6);
-                graphics.DrawLine(pen, bounds.Left + 4, cy - 2, bounds.Left + 4, cy + 2);
-                graphics.DrawLine(pen, cx, cy - 2, cx, cy + 2);
-                graphics.DrawLine(pen, bounds.Right - 5, cy - 2, bounds.Right - 5, cy + 2);
-                break;
+            switch (brand)
+            {
+                case ProviderBrand.ChatGpt:
+                    DrawChatGptIcon(graphics, bounds, lightTheme);
+                    break;
+                case ProviderBrand.Gemini:
+                    DrawGeminiIcon(graphics, bounds);
+                    break;
+                case ProviderBrand.Claude:
+                    DrawClaudeIcon(graphics, bounds, lightTheme);
+                    break;
+            }
         }
+        finally
+        {
+            graphics.SmoothingMode = prevSmoothing;
+            graphics.PixelOffsetMode = prevPixel;
+        }
+    }
+
+    private static void DrawChatGptIcon(Graphics graphics, Rectangle bounds, bool lightTheme)
+    {
+        // OpenAI / ChatGPT 6-petal interwoven hexagonal knot
+        Color strokeColor = lightTheme
+            ? Color.FromArgb(255, 16, 163, 127)
+            : Color.FromArgb(255, 25, 195, 125);
+        float cx = bounds.X + bounds.Width / 2f;
+        float cy = bounds.Y + bounds.Height / 2f;
+        float radius = Math.Min(bounds.Width, bounds.Height) * 0.46f;
+        float penWidth = Math.Max(1.25f, radius * 0.22f);
+
+        using var pen = new Pen(strokeColor, penWidth)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        };
+
+        float loopRadius = radius * 0.42f;
+        float offsetDist = radius * 0.45f;
+        for (int i = 0; i < 6; i++)
+        {
+            double angle = (i * 60d - 90d) * Math.PI / 180d;
+            float px = cx + (float)(Math.Cos(angle) * offsetDist);
+            float py = cy + (float)(Math.Sin(angle) * offsetDist);
+            float startDeg = (float)(i * 60d - 145d);
+            graphics.DrawArc(
+                pen,
+                px - loopRadius,
+                py - loopRadius,
+                loopRadius * 2f,
+                loopRadius * 2f,
+                startDeg,
+                215f);
+        }
+
+        // Subtle inner hexagon link for unmistakable OpenAI blossom center
+        float innerR = radius * 0.26f;
+        var hex = new PointF[6];
+        for (int i = 0; i < 6; i++)
+        {
+            double a = (i * 60d - 60d) * Math.PI / 180d;
+            hex[i] = new PointF(cx + (float)(Math.Cos(a) * innerR), cy + (float)(Math.Sin(a) * innerR));
+        }
+        using var innerPen = new Pen(strokeColor, Math.Max(1.0f, penWidth * 0.78f))
+        {
+            LineJoin = LineJoin.Round
+        };
+        graphics.DrawPolygon(innerPen, hex);
+    }
+
+    private static void DrawGeminiIcon(Graphics graphics, Rectangle bounds)
+    {
+        // Google Gemini 4-point concave sparkle star with blue-to-violet gradient
+        float cx = bounds.X + bounds.Width / 2f;
+        float cy = bounds.Y + bounds.Height / 2f;
+        float r = Math.Min(bounds.Width, bounds.Height) * 0.50f;
+        float c = r * 0.28f;
+
+        using var path = new GraphicsPath();
+        var top = new PointF(cx, cy - r);
+        var right = new PointF(cx + r, cy);
+        var bottom = new PointF(cx, cy + r);
+        var left = new PointF(cx - r, cy);
+
+        path.AddBezier(top, new PointF(cx, cy - c), new PointF(cx + c, cy), right);
+        path.AddBezier(right, new PointF(cx + c, cy), new PointF(cx, cy + c), bottom);
+        path.AddBezier(bottom, new PointF(cx, cy + c), new PointF(cx - c, cy), left);
+        path.AddBezier(left, new PointF(cx - c, cy), new PointF(cx, cy - c), top);
+        path.CloseFigure();
+
+        using var brush = new LinearGradientBrush(
+            new PointF(bounds.Left, bounds.Top),
+            new PointF(bounds.Right, bounds.Bottom),
+            Color.FromArgb(255, 66, 133, 244),
+            Color.FromArgb(255, 168, 112, 248));
+        brush.InterpolationColors = new ColorBlend
+        {
+            Colors =
+            [
+                Color.FromArgb(255, 56, 160, 255),
+                Color.FromArgb(255, 110, 128, 252),
+                Color.FromArgb(255, 178, 108, 246)
+            ],
+            Positions = [0f, 0.52f, 1f]
+        };
+        graphics.FillPath(brush, path);
+    }
+
+    private static void DrawClaudeIcon(Graphics graphics, Rectangle bounds, bool lightTheme)
+    {
+        // Anthropic Claude iconic terracotta starburst spark
+        Color color = lightTheme
+            ? Color.FromArgb(255, 217, 119, 87)
+            : Color.FromArgb(255, 232, 131, 96);
+        float cx = bounds.X + bounds.Width / 2f;
+        float cy = bounds.Y + bounds.Height / 2f;
+        float r = Math.Min(bounds.Width, bounds.Height) * 0.48f;
+        float penWidth = Math.Max(1.3f, r * 0.25f);
+
+        using var pen = new Pen(color, penWidth)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round
+        };
+
+        // 10 crisp rays with Claude's slight signature length rhythm
+        const int rayCount = 10;
+        for (int i = 0; i < rayCount; i++)
+        {
+            double angle = (i * (360d / rayCount) - 82d) * Math.PI / 180d;
+            float len = i % 2 == 0 ? r : r * 0.78f;
+            float x1 = cx + (float)(Math.Cos(angle) * (r * 0.12f));
+            float y1 = cy + (float)(Math.Sin(angle) * (r * 0.12f));
+            float x2 = cx + (float)(Math.Cos(angle) * len);
+            float y2 = cy + (float)(Math.Sin(angle) * len);
+            graphics.DrawLine(pen, x1, y1, x2, y2);
+        }
+
+        float coreR = r * 0.22f;
+        using var brush = new SolidBrush(color);
+        graphics.FillEllipse(brush, cx - coreR, cy - coreR, coreR * 2f, coreR * 2f);
     }
 
     private static void DrawCenteredText(
@@ -777,14 +1073,16 @@ internal static class CompactBarRenderer
         string Title,
         double? Percent,
         MetricSettings Settings,
-        MetricIcon Icon);
+        ProviderBrand Brand,
+        DateTimeOffset? ResetsAt,
+        bool IsWeekly,
+        bool ShowResetTime);
 
-    private enum MetricIcon
+    private enum ProviderBrand
     {
-        Hourglass,
-        Calendar,
-        Cpu,
-        Memory
+        ChatGpt,
+        Gemini,
+        Claude
     }
 
     private enum LinearStyle

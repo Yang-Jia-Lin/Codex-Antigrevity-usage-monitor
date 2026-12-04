@@ -9,6 +9,7 @@ namespace CodexUsageMonitor.UI;
 public sealed class CompactBarForm : Form
 {
     private readonly ToolStripMenuItem _refreshMenu = new();
+    private readonly ToolStripMenuItem _toggleResetTimeMenu = new();
     private readonly ToolStripMenuItem _settingsMenu = new();
     private readonly ToolStripMenuItem _resetPositionMenu = new();
     private readonly ToolStripMenuItem _hideMenu = new();
@@ -39,6 +40,7 @@ public sealed class CompactBarForm : Form
 
     public event EventHandler? SettingsRequested;
     public event EventHandler? RefreshRequested;
+    public event EventHandler? ResetTimeToggleRequested;
     public event EventHandler? PositionChanged;
     public event EventHandler? HideRequested;
     public Point StoredPosition => new(_settings.WindowPositionX, _settings.WindowPositionY);
@@ -51,10 +53,12 @@ public sealed class CompactBarForm : Form
         StartPosition = FormStartPosition.Manual;
 
         _refreshMenu.Click += (_, _) => RefreshRequested?.Invoke(this, EventArgs.Empty);
+        _toggleResetTimeMenu.Click += (_, _) => ResetTimeToggleRequested?.Invoke(this, EventArgs.Empty);
         _settingsMenu.Click += (_, _) => SettingsRequested?.Invoke(this, EventArgs.Empty);
         _resetPositionMenu.Click += (_, _) => ResetPosition();
         _hideMenu.Click += (_, _) => HideRequested?.Invoke(this, EventArgs.Empty);
         _contextMenu.Items.Add(_refreshMenu);
+        _contextMenu.Items.Add(_toggleResetTimeMenu);
         _contextMenu.Items.Add(_settingsMenu);
         _contextMenu.Items.Add(_resetPositionMenu);
         _contextMenu.Items.Add(new ToolStripSeparator());
@@ -100,6 +104,8 @@ public sealed class CompactBarForm : Form
     public void ApplyLanguage()
     {
         _refreshMenu.Text = Localization.Text("Refresh");
+        _toggleResetTimeMenu.Text = Localization.Text("ResetTime");
+        _toggleResetTimeMenu.Checked = _settings.ResetTimeDisplayMode != ResetTimeDisplayMode.None;
         _settingsMenu.Text = Localization.Text("Settings");
         _resetPositionMenu.Text = Localization.Text("ResetPosition");
         _hideMenu.Text = Localization.Text("Hide");
@@ -108,12 +114,7 @@ public sealed class CompactBarForm : Form
     public void BeginPreview()
     {
         _renderingSuspended = false;
-        bool anyMetricEnabled = _settings.FiveHour.Enabled
-                                || _settings.Weekly.Enabled
-                                || _settings.Cpu.Enabled
-                                || _settings.Memory.Enabled
-                                || _settings.ShowActivityPanel;
-        if (_settings.ShowCompactBar && anyMetricEnabled)
+        if (_settings.ShowCompactBar && _settings.HasAnyMetricEnabled())
         {
             if (!Visible)
                 Show();
@@ -153,12 +154,7 @@ public sealed class CompactBarForm : Form
 
         SetSettings(settings);
 
-        bool anyMetricEnabled = settings.FiveHour.Enabled
-                                || settings.Weekly.Enabled
-                                || settings.Cpu.Enabled
-                                || settings.Memory.Enabled
-                                || settings.ShowActivityPanel;
-        bool shouldShow = settings.ShowCompactBar && anyMetricEnabled;
+        bool shouldShow = settings.ShowCompactBar && settings.HasAnyMetricEnabled();
         if (!shouldShow)
         {
             Hide();
@@ -178,12 +174,7 @@ public sealed class CompactBarForm : Form
         settings.WindowPositionX = _settings.WindowPositionX;
         settings.WindowPositionY = _settings.WindowPositionY;
         SetSettings(settings);
-        bool anyMetricEnabled = settings.FiveHour.Enabled
-                                || settings.Weekly.Enabled
-                                || settings.Cpu.Enabled
-                                || settings.Memory.Enabled
-                                || settings.ShowActivityPanel;
-        if (!settings.ShowCompactBar || !anyMetricEnabled)
+        if (!settings.ShowCompactBar || !settings.HasAnyMetricEnabled())
         {
             Hide();
             UpdateActivityAnimation();
@@ -242,6 +233,7 @@ public sealed class CompactBarForm : Form
     private void SetSettings(AppSettings settings)
     {
         _settings = settings;
+        _toggleResetTimeMenu.Checked = settings.ResetTimeDisplayMode != ResetTimeDisplayMode.None;
         _resolvedSettingsSource = null;
         _resolvedSettings = null;
         _resolvedSystemVariant = null;
@@ -504,7 +496,7 @@ public sealed class CompactBarForm : Form
     {
         string text = "";
         if (!_dragging && !_contextMenu.Visible && ClientRectangle.Contains(clientPoint))
-            text = CompactBarRenderer.FormatResetTooltip(_snapshot, _settings.Language, _activityState);
+            text = CompactBarRenderer.FormatResetTooltip(_snapshot, _settings.Language, _activityState, _settings.PercentageMode);
         if (_visibleQuotaTooltip == text) return;
         HideQuotaTooltip();
         if (text.Length == 0) return;

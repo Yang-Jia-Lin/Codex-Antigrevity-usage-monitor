@@ -111,6 +111,8 @@ public sealed partial class SettingsForm
         barRows.Controls.Add(AppearanceRow("CompactBarScale", scaleEditor));
         _percentageMode.Width = 244;
         barRows.Controls.Add(AppearanceRow("DisplayBasis", _percentageMode));
+        _resetTimeDisplayMode.Width = 244;
+        barRows.Controls.Add(AppearanceRow("ResetTime", _resetTimeDisplayMode));
         var help = new Label { AutoSize = true, MaximumSize = new Size(660, 0), Margin = new Padding(0, 4, 0, 12) };
         SetLocalizationKey(help, "AppearancePreviewHelp");
         var previewRows = AppearanceSection(content, "PreviewTitle");
@@ -134,8 +136,8 @@ public sealed partial class SettingsForm
         _inspector.Controls.Add(_selectionTitle);
         _backgroundInspector = CreateBackgroundGroup();
         _inspector.Controls.Add(_backgroundInspector);
-        string[] keys = ["FiveHourLimit", "WeeklyLimit", "CpuUsage", "MemoryUsage"];
-        foreach (PanelId id in new[] { PanelId.FiveHour, PanelId.Weekly, PanelId.Cpu, PanelId.Memory })
+        string[] keys = ["FiveHourLimit", "WeeklyLimit", "FiveHourLimit", "WeeklyLimit", "FiveHourLimit", "WeeklyLimit"];
+        foreach (PanelId id in AppSettings.MetricPanelIds)
         {
             var group = CreateMetricGroup(keys[(int)id], _draft.Metric(id));
             _metricInspectors.Add(group);
@@ -297,8 +299,19 @@ public sealed partial class SettingsForm
         _selectingInspector = true;
         int selection = Math.Max(0, _selectionPicker.SelectedIndex);
         _selectionPicker.Items.Clear();
-        _selectionPicker.Items.AddRange([T("AppearanceBackground"), "5H", "WK", "CPU", "RAM", "5H · " + T("ResetTime"), "WK · " + T("ResetTime"), T("ActivityPanel")]);
-        _selectionPicker.SelectedIndex = selection;
+        _selectionPicker.Items.AddRange([
+            T("AppearanceBackground"),
+            "ChatGPT 5H",
+            "ChatGPT WK",
+            "Gemini 5H",
+            "Gemini WK",
+            "Claude 5H",
+            "Claude WK",
+            "5H · " + T("ResetTime"),
+            "WK · " + T("ResetTime"),
+            T("ActivityPanel")
+        ]);
+        _selectionPicker.SelectedIndex = Math.Clamp(selection, 0, _selectionPicker.Items.Count - 1);
         _selectingInspector = false;
         string[] names = [T("SystemMode"), T("DarkMode"), T("WhiteMode")];
         for (int i = 0; i < _modeCards.Count; i++) _modeCards[i].AccessibleName = names[i];
@@ -329,7 +342,7 @@ public sealed partial class SettingsForm
             if (hit.Panel == PanelId.CodexActivity)
                 _activityInspector.Visible = true;
             else if (CompactBarRenderer.IsResetPanel(hit.Panel))
-                _resetInspectors[(int)hit.Panel - 4].Visible = true;
+                _resetInspectors[hit.Panel == PanelId.WeeklyReset ? 1 : 0].Visible = true;
             else
             {
                 var group = _metricInspectors[(int)hit.Panel];
@@ -348,7 +361,7 @@ public sealed partial class SettingsForm
         }
         GroupBox activeInspector = hit is null ? _backgroundInspector
             : hit.Panel == PanelId.CodexActivity ? _activityInspector
-            : CompactBarRenderer.IsResetPanel(hit.Panel) ? _resetInspectors[(int)hit.Panel - 4] : _metricInspectors[(int)hit.Panel];
+            : CompactBarRenderer.IsResetPanel(hit.Panel) ? _resetInspectors[hit.Panel == PanelId.WeeklyReset ? 1 : 0] : _metricInspectors[(int)hit.Panel];
         activeInspector.Text = _selectionTitle.Text;
         _selectingInspector = true;
         _selectionPicker.SelectedIndex = hit is null ? 0 : 1 + (int)hit.Panel;
@@ -363,7 +376,7 @@ public sealed partial class SettingsForm
         {
             _draft.ThemeVariant = resolved.ThemeVariant;
             _draft.BackgroundColor = resolved.BackgroundColor;
-            foreach (PanelId id in new[] { PanelId.FiveHour, PanelId.Weekly, PanelId.Cpu, PanelId.Memory })
+            foreach (PanelId id in AppSettings.MetricPanelIds)
                 AppSettings.CopyMetricInto(resolved.Metric(id), _draft.Metric(id));
             RefreshControlsFromDraft();
         }

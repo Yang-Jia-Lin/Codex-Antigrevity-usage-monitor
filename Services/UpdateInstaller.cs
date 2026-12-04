@@ -13,7 +13,7 @@ internal static class UpdateInstaller
     public static string DownloadsDirectory =>
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CodexUsageMonitor",
+            "AIUsageMonitor",
             "Updates");
 
     public static bool IsUpdateMode(string[] args) =>

@@ -5,7 +5,7 @@ namespace CodexUsageMonitor.Services;
 
 internal sealed class SingleInstanceCoordinator : IDisposable
 {
-    private const string MutexName = @"Local\RHPLUSSEUNG.CodexUsageMonitor";
+    private const string MutexName = @"Local\AIUsageMonitor.MultiProvider";
     private const byte ActivateSettingsCommand = 1;
     private readonly Mutex _mutex;
     private readonly string _pipeName;
@@ -25,7 +25,7 @@ internal sealed class SingleInstanceCoordinator : IDisposable
             createdNew: out bool createdNew);
         IsPrimary = createdNew;
         _pipeName = pipeName
-                    ?? $"RHPLUSSEUNG.CodexUsageMonitor.{Process.GetCurrentProcess().SessionId}";
+                    ?? $"AIUsageMonitor.MultiProvider.{Process.GetCurrentProcess().SessionId}";
     }
 
     public bool IsPrimary { get; }
