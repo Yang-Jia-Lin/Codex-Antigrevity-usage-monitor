@@ -2,7 +2,7 @@ param(
     [string]$CodexExecutable,
     [ValidateSet("Ask", "Login", "Skip")][string]$LoginChoice = "Ask",
     [string]$SourceRoot = $PSScriptRoot,
-    [string]$InstallDirectory = (Join-Path $env:LOCALAPPDATA "Programs\CodexUsageMonitor"),
+    [string]$InstallDirectory = (Join-Path $env:LOCALAPPDATA "Programs\AIUsageMonitor"),
     [string]$StartMenuDirectory = (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"),
     [ValidateRange(1, 120)][int]$StartupHealthTimeoutSeconds = 35,
     [ValidateRange(1, 60)][int]$AuthenticationTimeoutSeconds = 8,
@@ -17,9 +17,9 @@ $env:DOTNET_CLI_UI_LANGUAGE = "en-US"
 # launch/health 60, unexpected 99. Authentication is advisory.
 $exitCodes = @{ Dependency = 10; Build = 30; Replacement = 40; Shortcut = 50; Launch = 60; Unexpected = 99 }
 $stage = "Dependency"
-$temporaryLogDirectory = Join-Path $env:TEMP "CodexUsageMonitor"
+$temporaryLogDirectory = Join-Path $env:TEMP "AIUsageMonitor"
 $temporaryLog = Join-Path $temporaryLogDirectory ("install-" + [guid]::NewGuid().ToString("N") + ".log")
-$failureLog = Join-Path $env:LOCALAPPDATA "CodexUsageMonitor\install-last-error.log"
+$failureLog = Join-Path $env:LOCALAPPDATA "AIUsageMonitor\install-last-error.log"
 
 function Protect-DiagnosticText([string]$Text) {
     if ($null -eq $Text) { return "" }
@@ -98,7 +98,7 @@ function Invoke-CapturedProcess([string]$FilePath, [string[]]$Arguments, [switch
 
 function Resolve-CodexExecutable {
     if (-not [string]::IsNullOrWhiteSpace($CodexExecutable)) { return $CodexExecutable }
-    $settingsPath = Join-Path $env:LOCALAPPDATA "CodexUsageMonitor\settings.json"
+    $settingsPath = Join-Path $env:LOCALAPPDATA "AIUsageMonitor\settings.json"
     if (Test-Path -LiteralPath $settingsPath) {
         try {
             $configured = (Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json).CodexExecutable
@@ -162,20 +162,20 @@ try {
         ForEach-Object { Write-InstallLog ([string]$_) }
     $buildExitCode = $LASTEXITCODE
     if ($buildExitCode -ne 0) { throw "Build failed with exit code $buildExitCode." }
-    $publishedExecutable = Join-Path $SourceRoot "bin\Release\net8.0-windows\win-x64\publish\CodexUsageMonitor.exe"
+    $publishedExecutable = Join-Path $SourceRoot "bin\Release\net8.0-windows\win-x64\publish\AIUsageMonitor.exe"
     if (-not (Test-Path -LiteralPath $publishedExecutable)) { throw "The published executable was not created." }
 
     $stage = "Replacement"
     Write-InstallLog "Replacement: copying the built executable."
     New-Item -ItemType Directory -Path $InstallDirectory -Force | Out-Null
-    $installedExecutable = Join-Path $InstallDirectory "CodexUsageMonitor.exe"
+    $installedExecutable = Join-Path $InstallDirectory "AIUsageMonitor.exe"
     Copy-Item -LiteralPath $publishedExecutable -Destination $installedExecutable -Force
 
     if (-not $SkipShortcut) {
         $stage = "Shortcut"
         Write-InstallLog "Shortcut: creating the Start menu shortcut."
         New-Item -ItemType Directory -Path $StartMenuDirectory -Force | Out-Null
-        $shortcutPath = Join-Path $StartMenuDirectory "Codex Usage Monitor.lnk"
+        $shortcutPath = Join-Path $StartMenuDirectory "AI Usage Monitor.lnk"
         $shell = New-Object -ComObject WScript.Shell
         $shortcut = $shell.CreateShortcut($shortcutPath)
         $shortcut.TargetPath = $installedExecutable
@@ -187,7 +187,7 @@ try {
     if (-not $SkipLaunch) {
         $stage = "Launch"
         Write-InstallLog "Launch: starting the application and waiting for its startup health signal."
-        $healthDirectory = Join-Path $env:LOCALAPPDATA "CodexUsageMonitor\Updates"
+        $healthDirectory = Join-Path $env:LOCALAPPDATA "AIUsageMonitor\Updates"
         New-Item -ItemType Directory -Path $healthDirectory -Force | Out-Null
         $token = [guid]::NewGuid().ToString("N")
         $healthPath = Join-Path $healthDirectory ("install-health-" + $token + ".ready")
@@ -198,7 +198,7 @@ try {
         Remove-Item -LiteralPath $healthPath -Force -ErrorAction SilentlyContinue
     }
 
-    Write-InstallLog "Installation complete. You can launch Codex Usage Monitor from the Start menu."
+    Write-InstallLog "Installation complete. You can launch AI Usage Monitor from the Start menu."
     Remove-Item -LiteralPath $failureLog -Force -ErrorAction SilentlyContinue
     exit 0
 } catch {

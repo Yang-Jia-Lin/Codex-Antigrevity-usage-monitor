@@ -25,14 +25,14 @@ if (-not $SkipBuild) {
 }
 
 $publishDirectory = Join-Path $repositoryRoot "bin\Release\net8.0-windows\win-x64\publish"
-$publishedExecutable = Join-Path $publishDirectory "CodexUsageMonitor.exe"
+$publishedExecutable = Join-Path $publishDirectory "AIUsageMonitor.exe"
 if (-not (Test-Path -LiteralPath $publishedExecutable)) {
     throw "Published executable was not found: $publishedExecutable"
 }
 
 $resolvedOutput = [System.IO.Path]::GetFullPath($OutputDirectory)
 [System.IO.Directory]::CreateDirectory($resolvedOutput) | Out-Null
-$packageName = "CodexUsageMonitor-v$Version-win-x64"
+$packageName = "AIUsageMonitor-v$Version-win-x64"
 $stagingDirectory = Join-Path $resolvedOutput $packageName
 $zipPath = Join-Path $resolvedOutput "$packageName.zip"
 $checksumPath = "$zipPath.sha256"

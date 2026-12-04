@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          [xml]$proj = Get-Content -Raw -LiteralPath .\CodexUsageMonitor.csproj
+          $v = [string]$proj.Project.PropertyGroup.Version
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "v$v" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build & package self-contained zip
+        shell: pwsh
+        run: |
+          .\build.ps1
+          .\tools\PackageRelease.ps1 -Version "${{ steps.ver.outputs.version }}" -SkipBuild
+
+      - name: Build portable framework-dependent exe
+        shell: pwsh
+        run: |
+          .\build.ps1 -FrameworkDependent
+          $portableName = "AIUsageMonitor-v${{ steps.ver.outputs.version }}-win-x64-portable.exe"
+          $portablePath = Join-Path "artifacts" $portableName
+          Copy-Item "bin\Release\net8.0-windows\win-x64\publish\AIUsageMonitor.exe" $portablePath -Force
+          $hash = (Get-FileHash -LiteralPath $portablePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$portablePath.sha256", "$hash  $portableName`n", [System.Text.Encoding]::ASCII)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "AI Usage Monitor ${{ steps.ver.outputs.tag }}"
+          generate_release_notes: true
+          body: |
+            ## AI Usage Monitor ${{ steps.ver.outputs.tag }}
+
+            轻量级 Windows 多平台 AI 额度与系统资源桌面悬浮监控条，支持 **Codex CLI (ChatGPT)**、**Antigravity CLI (Gemini & Claude)**、**Claude Code** 及 **CPU / RAM**。
+
+            ### 主要亮点
+            - **多平台本地监控**：支持 Codex CLI、Antigravity (Gemini / Claude 独立开关)、Claude Code（可选）及 CPU / RAM（可选）。
+            - **双布局 + 拖拽排序**：支持「双行分组（两两一列）」与「单行展开（逐个排开）」，设置页内按住拖拽实时调整顺序。
+            - **分供应商悬浮详情卡片**：悬停任意供应商区域仅显示对应平台的深/浅色圆角卡片与精确重置时间。
+            - **置顶防隐藏守护**：`Win+D` 回桌面或关闭窗口后持续稳定置顶，无冗余重绘。
+            - **全新 4 模块可缩放设置界面**：常规 / 显示 / 外观 / 关于；支持窗口自由缩放与 75%–150% 内容放大缩小（`− / 100% / +`、`Ctrl + 滚轮`、`Ctrl + +/-/0`）；支持一键「恢复彩色」默认多色进度条。
+            - **全新蓝色圆环应用图标**：统一覆盖 exe、开始菜单、任务栏、设置窗口标题栏及系统托盘图标。
+
+            ### 下载说明
+            - **`AIUsageMonitor-v${{ steps.ver.outputs.version }}-win-x64.zip`**：独立完整版（内置 .NET 8 运行时，解压即用）。
+            - **`AIUsageMonitor-v${{ steps.ver.outputs.version }}-win-x64-portable.exe`**：极简轻量单文件版（~655 KB，需本机已安装 .NET 8 Desktop Runtime）。
+
+            ---
+            致谢：基于开源项目 [RHPLUSSEUNG/codex-usage-monitor](https://github.com/RHPLUSSEUNG/codex-usage-monitor) 改造与扩展。
+          files: |
+            artifacts/*.zip
+            artifacts/*.exe
+            artifacts/*.sha256

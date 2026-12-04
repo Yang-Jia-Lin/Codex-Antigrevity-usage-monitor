@@ -1,164 +1,135 @@
 <p align="center">
-  <img src="Resources/CodexUsageMonitor.ico" alt="Codex Usage Monitor icon" width="96">
+  <img src="docs/icon.png" alt="AI Usage Monitor Icon" width="96">
 </p>
 
-<h1 align="center">Codex Usage Monitor</h1>
+<h1 align="center">AI Usage Monitor</h1>
 
 <p align="center">
-  A lightweight Windows tray monitor for Codex 5-hour and weekly limits, CPU, and RAM usage.
-</p>
-
-<p align="center">
-  <a href="README.md">English</a> ·
-  <a href="readme/README.ko.md">한국어</a> ·
-  <a href="readme/README.zh-CN.md">简体中文</a> ·
-  <a href="readme/README.zh-TW.md">繁體中文</a> ·
-  <a href="readme/README.ja.md">日本語</a>
+  轻量级 Windows 多平台 AI 额度与系统资源桌面悬浮监控条，支持 <b>Codex CLI (ChatGPT)</b>、<b>Antigravity CLI (Gemini &amp; Claude)</b>、<b>Claude Code</b> 及 <b>CPU / RAM</b>。
 </p>
 
 <p align="center">
+  <b>简体中文</b> · <a href="readme/README.en.md">English</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor?style=flat-square&color=0072B2" alt="Latest Release">
+  </a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/.NET-8.0-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 8">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2EA44F?style=flat-square" alt="MIT License"></a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-2EA44F?style=flat-square" alt="MIT License">
+  </a>
 </p>
 
 <p align="center">
-  <img src="docs/compact-bar.png" alt="Codex Usage Monitor compact bar">
+  <img src="docs/compact-bar-grouped.png" alt="AI Usage Monitor 双行分组模式">
 </p>
 
-## Features
+---
 
-- Codex 5-hour and weekly quota percentages and reset countdowns
-- Automatic usage refresh at 5-hour and weekly reset boundaries
-- CPU and RAM usage
-- Independent Codex activity indicator based on local lifecycle events
-- Independent 5-hour and weekly threshold notifications with quiet hours
-- Six styles, 28 Codex color palettes, and system/light/dark screen modes
-- Drag-and-drop panel ordering and three appearance presets
-- English, Korean, Simplified Chinese, Traditional Chinese, and Japanese
-- Local `codex app-server` integration without webpage scraping or auth-file access
+## 核心特性
 
-## Compact Bar
+- **多平台本地额度监控**
+  - **Codex CLI (ChatGPT)**：通过本地 `codex app-server` 获取 5 小时（5H）与每周（WK）额度，支持活动状态圆点；不抓网页、不改认证文件。
+  - **Antigravity CLI (`agy`)**：通过本地 `agy -p "/usage" --output-format json` 实时获取 **Gemini** 与 **Claude** 双系列 5H / WK 额度，可按需分别开关。
+  - **Claude Code（可选）**：开启后仅读取本地凭据查询额度，未安装可保持关闭，零弹窗打扰。
+  - **系统资源（可选）**：支持显示 **CPU** 与 **RAM** 占用率，关闭时零后台采样开销。
+- **双模式布局与拖拽排序**
+  - **双行分组（两两一列）**：默认以供应商为单位两两叠放向右排列，清晰紧凑。
+  - **单行展开（逐个排开）**：全部启用项按单项横向排开，适合极细任务栏贴边。
+  - 两种模式均支持在设置页中**按住拖拽实时调整从左到右的显示顺序**。
+- **按供应商独立悬浮详情卡片**
+  - 鼠标悬停在哪个图标/区域上，仅弹出对应平台的精致深/浅色圆角卡片，展示完整 5H / WK 剩余比例、具体重置时间及 Codex 运行状态，告别杂乱长文本提示。
+- **置顶常驻与防消失**
+  - 内置轻量级无重绘置顶守护机制，点击桌面（`Win+D`）或关闭窗口后依旧稳定显示在任务栏/桌面之上。
+- **现代化可缩放设置界面（4 模块）**
+  - 精简重构为 **常规 / 显示 / 外观 / 关于** 四个标签页。
+  - 支持窗口自由拖拽缩放、最大化，并内置 **75%–150% 界面内容放大缩小**（左下角 `− / 100% / +` 按钮、`Ctrl + 滚轮`、`Ctrl + +/-/0`）。
+  - 28 套配色主题、系统/深色/浅色切换、透明背景与独立进度条取色，并提供「**恢复彩色**」按钮一键还原默认多色配色。
 
-The Compact Bar keeps the main readings visible at a glance: **5H**, **WK**, **CPU**, and **RAM**. Each metric can show a percentage, a progress bar, or both.
+---
 
-### Rearrange panels
+## 界面预览
 
-Drag a panel in the Appearance preview onto another panel to swap their positions. The preview keeps the 5-hour and weekly reset countdown panels visible while you arrange the layout. Hidden panels do not reserve an empty slot.
+### 悬浮条：双行分组 vs 单行展开
 
 <p align="center">
-  <img src="docs/panel-ordering.png" alt="Dragging the 5H panel in the Appearance preview" width="790">
+  <img src="docs/compact-bar-grouped.png" alt="双行分组模式"><br>
+  <sub>双行分组（两两一列，内置重置倒计时直接替代 5H/WK 标签）</sub>
 </p>
-
-### Reset-time tooltip
-
-Hover anywhere over the Compact Bar to see the exact 5-hour and weekly reset dates and the current Codex activity state, such as `Codex · Working`. The tooltip follows the nearest visible edge of the bar and moves above or below it to stay on screen.
 
 <p align="center">
-  <img src="docs/reset-tooltip.png" alt="Compact Bar reset-time tooltip" width="672">
+  <img src="docs/compact-bar-flat.png" alt="单行展开模式"><br>
+  <sub>单行展开（逐个横向排开）</sub>
 </p>
 
-## Appearance
-
-### Screen mode
-
-Follow the Windows theme automatically with **System**, or keep the Compact Bar in **Dark** or **Light** mode. The previews below use the Everforest palette.
+### 分供应商悬浮详情卡片
 
 <p align="center">
-  <img src="docs/screen-modes.png" alt="System, dark, and light screen modes" width="984">
+  <img src="docs/hover-cards.png" alt="分供应商悬浮卡片" width="680">
 </p>
 
-<details>
-<summary><strong>Color themes</strong> — 28 palettes</summary>
+### 设置界面：显示排序与外观定制
 
-Each palette updates the background, text, accent, fill, and track colors together. Dark- and light-mode variants are available where the source theme provides both.
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/settings-display.png" alt="显示与拖拽排序设置">
+      <p align="center"><sub>显示数据源开关、布局切换与拖拽排序</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/settings-appearance.png" alt="外观与彩色配色设置">
+      <p align="center"><sub>外观样式、透明背景、一键恢复彩色配色与 75%-150% 缩放</sub></p>
+    </td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="docs/color-themes.png" alt="Codex Usage Monitor color themes">
-</p>
+---
 
-</details>
+## 快速安装
 
-<details>
-<summary><strong>Bar styles</strong> — 6 layouts</summary>
+### 方式一：直接下载 Release（推荐）
 
-All style previews use the Everforest palette in Dark mode.
+前往 [GitHub Releases](https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor/releases/latest) 下载：
 
-| | |
-|---|---|
-| **Light**<br><img src="docs/themes/light.png" alt="Light style" width="400"> | **Label boxes**<br><img src="docs/themes/label-boxes.png" alt="Label boxes style" width="400"> |
-| **Neon glow**<br><img src="docs/themes/neon-glow.png" alt="Neon glow style" width="400"> | **Compact rows**<br><img src="docs/themes/compact-rows.png" alt="Compact rows style" width="400"> |
-| **Gradient**<br><img src="docs/themes/gradient.png" alt="Gradient style" width="400"> | **Minimal icons + text**<br><img src="docs/themes/minimal-icons.png" alt="Minimal icons and text style" width="400"> |
+- **`AIUsageMonitor-v2.0.0-win-x64.zip`**：独立完整版（自带 .NET 8 运行时，解压双击 `AIUsageMonitor.exe` 即可运行）。
+- **`AIUsageMonitor-v2.0.0-win-x64-portable.exe`**：极简轻量版（~655 KB，适用于已安装 .NET 8 Desktop Runtime 的电脑）。
 
-</details>
+### 方式二：从源码构建
 
-## Install
-
-Requirements:
-
-- Windows 10 or 11, 64-bit
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) when building from source
-- Codex CLI installed and signed in
+环境要求：
+- Windows 10 / 11（64 位）
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+- 按需安装并登录对应 CLI（如 `codex login` / `agy`）
 
 ```powershell
-npm install -g @openai/codex
-codex login
-codex login status
+git clone https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor.git
+cd Codex-Antigrevity-usage-monitor
+
+# 构建独立单文件版本（输出在 bin\Release\net8.0-windows\win-x64\publish\AIUsageMonitor.exe）
+.\build.ps1
+
+# 或构建轻量版（依赖系统已安装的 .NET 8 Desktop Runtime）
+.\build.ps1 -FrameworkDependent
 ```
 
-Download or clone this repository, then run `install.cmd`. The installer builds the app, installs it under `%LOCALAPPDATA%\Programs\CodexUsageMonitor`, and creates a Start menu shortcut.
+也可直接运行 `install.cmd` 完成自动构建、安装至 `%LOCALAPPDATA%\Programs\AIUsageMonitor` 并创建开始菜单快捷方式。
 
-The installer checks the configured Codex CLI login first. It does not ask an already authenticated CLI to sign in again. When the CLI explicitly reports that it is signed out, login is offered as a separate choice; skipping or cancelling login does not cancel installation. Authentication files are never edited directly.
+---
 
-Installation failures return a stage-specific exit code: dependency `10`, build `30`, file replacement `40`, shortcut `50`, launch health check `60`, or unexpected failure `99`. Per-run logs under `%TEMP%\CodexUsageMonitor` are deleted at the end. A failed run keeps only a sanitized `%LOCALAPPDATA%\CodexUsageMonitor\install-last-error.log`; the next successful run removes it. URLs, authorization headers, and token-like fields are removed from captured diagnostics.
+## 使用说明
 
-Settings are stored at `%LOCALAPPDATA%\CodexUsageMonitor\settings.json`. The app checks stable GitHub Releases at startup and every six hours; updates can also be checked under **Settings → About**.
+- **拖拽悬浮条**：按住悬浮条任意位置即可自由拖动摆放，位置自动保存。
+- **右键悬浮条**：快速执行 `刷新`、`重置时间` 开关、`设置`、`隐藏`。
+- **系统托盘图标**：左键查看各平台汇总状态，双击打开设置，右键管理显示或退出。
+- **配置文件路径**：`%LOCALAPPDATA%\AIUsageMonitor\settings.json`（与原版 Codex Usage Monitor 数据目录完全隔离，可共存）。
 
-## Controls and settings
+---
 
-- Left-click the tray icon to view detailed usage.
-- Right-click the tray icon to refresh, show or hide the Compact Bar, open settings, or exit.
-- Drag the Compact Bar to move it; right-click it to refresh, open settings, reset its position, or hide it.
-- Double-click the tray icon or Compact Bar to open settings.
+## 致谢与协议
 
-The **Appearance** tab provides a live preview. Drag panels in the preview to swap their positions, then click the background, a panel, or an element to edit it. Metric values can show a percentage, a fill bar, or both. Hidden elements remain translucent in the preview.
-
-### Codex activity indicator
-
-The independent activity panel shows the latest state detected from local Codex lifecycle events.
-
-| State | Indicator |
-|---|---|
-| Working | Blinking accent dot |
-| Completed / idle | Muted filled dot |
-| Interrupted | Amber filled dot |
-| Unknown | Outlined foreground dot |
-
-The panel can be moved horizontally without changing the metric-panel order. Its dot position and state colors can also be customized. Current local events do not reliably distinguish user-response or approval waiting, so the app does not claim those states.
-
-The app refreshes usage automatically when a 5-hour or weekly reset boundary is reached. This refresh uses the existing local Codex connection and does not start a model request.
-
-The background section includes a transparent-background toggle and an RGBA color editor. With transparency enabled, only the background is hidden; labels and graphs remain visible. Reset-panel settings can independently show or hide the `5H` and `WK` prefixes.
-
-Advanced settings only contain the Codex executable path. Leave it as `codex` unless Codex startup fails; in that case, use the full path returned by `where.exe codex`.
-
-## Build
-
-```powershell
-dotnet build CodexUsageMonitor.csproj
-powershell -ExecutionPolicy Bypass -File .\build.ps1
-```
-
-The publish output is written to `bin\Release\net8.0-windows\win-x64\publish`.
-
-## Privacy and troubleshooting
-
-The app calls `account/rateLimits/read` and `account/usage/read` through the local `codex app-server`. It does not store an API key.
-
-Codex activity records are processed locally and incrementally in the background. Only lifecycle event types and timestamps are retained; prompt and response content is not stored separately, copied to diagnostics, or transmitted.
-
-If Codex usage is unavailable, run `codex login status`, sign in again if needed, and check the Codex executable path in Advanced settings. If the Compact Bar is missing, enable it from the tray menu or reset its position. **Settings → About → Copy diagnostics** copies the information needed for troubleshooting.
-
-## License
-
-Released under the [MIT License](LICENSE).
+- 本项目基于开源项目 [RHPLUSSEUNG/codex-usage-monitor](https://github.com/RHPLUSSEUNG/codex-usage-monitor) 进行深度重构与功能扩展，特此致谢原作者！
+- 维护者：**jialin**（[@Yang-Jia-Lin](https://github.com/Yang-Jia-Lin)）
+- 开源协议：[MIT License](LICENSE)

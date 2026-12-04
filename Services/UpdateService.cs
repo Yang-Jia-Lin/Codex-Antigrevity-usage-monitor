@@ -7,15 +7,15 @@ namespace CodexUsageMonitor.Services;
 internal sealed class UpdateService : IDisposable
 {
     private const string LatestReleaseUrl =
-        "https://api.github.com/repos/RHPLUSSEUNG/codex-usage-monitor/releases/latest";
-    private const string ProductName = "CodexUsageMonitor";
+        "https://api.github.com/repos/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor/releases/latest";
+    private const string ProductName = "AIUsageMonitor";
     private readonly HttpClient _httpClient;
 
     public UpdateService()
     {
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(
-            $"CodexUsageMonitor/{CurrentVersion.ToString(3)}");
+            $"AIUsageMonitor/{CurrentVersion.ToString(3)}");
         _httpClient.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
     }
 
