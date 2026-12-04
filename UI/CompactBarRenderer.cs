@@ -8,15 +8,14 @@ namespace CodexUsageMonitor.UI;
 
 internal static class CompactBarRenderer
 {
-    private const int GridCellWidth = 110;
-    private const int InlineResetWidth = 34;
+    private const int GridCellWidth = 116;
     private const int GridRowHeight = 22;
     private const int ProviderIconSlotWidth = 20;
     private const int ProviderColumnGap = 6;
     private const int ResetLabelColumnWidth = 22;
     private const int ResetPanelWidthWithLabel = 65;
     private const int ResetPanelWidthWithoutLabel = 43;
-    private static readonly string[] LinearPanelTitles = ["5H", "WK"];
+    private static readonly string[] LinearPanelTitles = ["5H", "WK", "00m", "00h", "00d"];
 
     internal enum Element { Panel, Label, Bar, Percent, ResetTime, ActivityDot }
     internal sealed record HitRegion(PanelId Panel, Element Element, Rectangle Bounds);
@@ -296,7 +295,7 @@ internal static class CompactBarRenderer
     {
         if (IsResetPanel(id))
             return S(settings.Metric(id).ShowResetTimeLabel ? ResetPanelWidthWithLabel : ResetPanelWidthWithoutLabel, scale);
-        return metricWidth + (settings.ShouldShowResetTime(id) ? S(InlineResetWidth, scale) : 0);
+        return metricWidth;
     }
 
     private static PanelLayout MoveX(PanelLayout panel, int delta) => panel with
@@ -554,19 +553,27 @@ internal static class CompactBarRenderer
                 : window.UsedPercent;
 
         AntigravityUsageSnapshot? agy = snapshot?.Antigravity;
+        DateTimeOffset now = DateTimeOffset.Now;
+        string LabelFor(string fallback, QuotaWindow? window, bool isWeekly, PanelId panelId)
+        {
+            if (!settings.ShouldShowResetTime(panelId) || window?.ResetsAt is null)
+                return fallback;
+            return FormatResetTime(window.ResetsAt, isWeekly, now);
+        }
+
         return
         [
-            new MetricVisual(0, "5H", PercentOf(snapshot?.FiveHour), settings.FiveHour, ProviderBrand.ChatGpt,
+            new MetricVisual(0, LabelFor("5H", snapshot?.FiveHour, false, PanelId.FiveHour), PercentOf(snapshot?.FiveHour), settings.FiveHour, ProviderBrand.ChatGpt,
                 snapshot?.FiveHour?.ResetsAt, false, settings.ShouldShowResetTime(PanelId.FiveHour)),
-            new MetricVisual(1, "WK", PercentOf(snapshot?.Weekly), settings.Weekly, ProviderBrand.ChatGpt,
+            new MetricVisual(1, LabelFor("WK", snapshot?.Weekly, true, PanelId.Weekly), PercentOf(snapshot?.Weekly), settings.Weekly, ProviderBrand.ChatGpt,
                 snapshot?.Weekly?.ResetsAt, true, settings.ShouldShowResetTime(PanelId.Weekly)),
-            new MetricVisual(2, "5H", PercentOf(agy?.GeminiFiveHour), settings.GeminiFiveHour, ProviderBrand.Gemini,
+            new MetricVisual(2, LabelFor("5H", agy?.GeminiFiveHour, false, PanelId.GeminiFiveHour), PercentOf(agy?.GeminiFiveHour), settings.GeminiFiveHour, ProviderBrand.Gemini,
                 agy?.GeminiFiveHour?.ResetsAt, false, settings.ShouldShowResetTime(PanelId.GeminiFiveHour)),
-            new MetricVisual(3, "WK", PercentOf(agy?.GeminiWeekly), settings.GeminiWeekly, ProviderBrand.Gemini,
+            new MetricVisual(3, LabelFor("WK", agy?.GeminiWeekly, true, PanelId.GeminiWeekly), PercentOf(agy?.GeminiWeekly), settings.GeminiWeekly, ProviderBrand.Gemini,
                 agy?.GeminiWeekly?.ResetsAt, true, settings.ShouldShowResetTime(PanelId.GeminiWeekly)),
-            new MetricVisual(4, "5H", PercentOf(agy?.ClaudeFiveHour), settings.ClaudeFiveHour, ProviderBrand.Claude,
+            new MetricVisual(4, LabelFor("5H", agy?.ClaudeFiveHour, false, PanelId.ClaudeFiveHour), PercentOf(agy?.ClaudeFiveHour), settings.ClaudeFiveHour, ProviderBrand.Claude,
                 agy?.ClaudeFiveHour?.ResetsAt, false, settings.ShouldShowResetTime(PanelId.ClaudeFiveHour)),
-            new MetricVisual(5, "WK", PercentOf(agy?.ClaudeWeekly), settings.ClaudeWeekly, ProviderBrand.Claude,
+            new MetricVisual(5, LabelFor("WK", agy?.ClaudeWeekly, true, PanelId.ClaudeWeekly), PercentOf(agy?.ClaudeWeekly), settings.ClaudeWeekly, ProviderBrand.Claude,
                 agy?.ClaudeWeekly?.ResetsAt, true, settings.ShouldShowResetTime(PanelId.ClaudeWeekly))
         ];
     }
@@ -681,27 +688,8 @@ internal static class CompactBarRenderer
         }
 
         hit?.Invoke(Element.Label, new Rectangle(bounds.X, bounds.Y, contentX - bounds.X, bounds.Height));
-        int resetSlotWidth = metric.ShowResetTime ? S(InlineResetWidth, scale) : 0;
-        int metricRight = bounds.Right - resetSlotWidth;
-        if (metric.ShowResetTime)
-        {
-            string resetText = metric.ResetsAt is null
-                ? "--"
-                : "↻" + FormatResetTime(metric.ResetsAt, metric.IsWeekly, DateTimeOffset.Now);
-            Color baseForeground = CompactBarTheme.Foreground(palette, theme);
-            Color defaultResetColor = Color.FromArgb(metric.ResetsAt is null ? 115 : 185, baseForeground);
-            Color resetColor = HexColor.ParseOrDefault(metric.Settings.ResetTimeColor, defaultResetColor);
-            using var resetFont = new Font("Segoe UI", 8.25f, FontStyle.Bold, GraphicsUnit.Point);
-            var resetBounds = new Rectangle(metricRight + S(2, scale), bounds.Y,
-                Math.Max(1, resetSlotWidth - S(3, scale)), bounds.Height);
-            DrawThemeText(graphics, resetText, resetFont, resetBounds, resetColor,
-                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
-                TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-            hit?.Invoke(Element.ResetTime, resetBounds);
-        }
-
         int valueWidth = MeasureThemeTextWidth(graphics, percentText, font) + S(4, scale);
-        var valueBounds = new Rectangle(metricRight - valueWidth, bounds.Y,
+        var valueBounds = new Rectangle(bounds.Right - valueWidth, bounds.Y,
             valueWidth - S(2, scale), bounds.Height);
         if (metric.Settings.Presentation != MetricPresentation.BarOnly)
         {
@@ -713,7 +701,7 @@ internal static class CompactBarRenderer
         if (metric.Settings.Presentation != MetricPresentation.PercentOnly)
         {
             var track = new Rectangle(contentX, bounds.Y + (bounds.Height - S(6, scale)) / 2,
-                Math.Max(S(8, scale), metricRight - contentX - valueWidth - S(3, scale)), S(6, scale));
+                Math.Max(S(8, scale), bounds.Right - contentX - valueWidth - S(3, scale)), S(6, scale));
             hit?.Invoke(Element.Bar, new Rectangle(track.X, bounds.Y, track.Width, bounds.Height));
             DrawTrack(graphics, track, metric.Percent, trackColor, fillColor, style == LinearStyle.Neon, scale);
         }
@@ -880,55 +868,247 @@ internal static class CompactBarRenderer
         }
     }
 
+    private const string OpenAiSvgPath =
+        "M22.282 9.821a6 6 0 0 0-.516-4.91a6.05 6.05 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a6 6 0 0 0-3.998 2.9a6.05 6.05 0 0 0 .743 7.097a5.98 5.98 0 0 0 .51 4.911a6.05 6.05 0 0 0 6.515 2.9A6 6 0 0 0 13.26 24a6.06 6.06 0 0 0 5.772-4.206a6 6 0 0 0 3.997-2.9a6.06 6.06 0 0 0-.747-7.073M13.26 22.43a4.48 4.48 0 0 1-2.876-1.04l.141-.081l4.779-2.758a.8.8 0 0 0 .392-.681v-6.737l2.02 1.168a.07.07 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494M3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085l4.783 2.759a.77.77 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646M2.34 7.896a4.5 4.5 0 0 1 2.366-1.973V11.6a.77.77 0 0 0 .388.677l5.815 3.354l-2.02 1.168a.08.08 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.08.08 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667m2.01-3.023l-.141-.085l-4.774-2.782a.78.78 0 0 0-.785 0L9.409 9.23V6.897a.07.07 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.8.8 0 0 0-.393.681zm1.097-2.365l2.602-1.5l2.607 1.5v2.999l-2.597 1.5l-2.607-1.5Z";
+
+    private static GraphicsPath? _cachedOpenAiPath;
+
     private static void DrawChatGptIcon(Graphics graphics, Rectangle bounds, bool lightTheme)
     {
-        // OpenAI / ChatGPT 6-petal interwoven hexagonal knot
-        Color strokeColor = lightTheme
-            ? Color.FromArgb(255, 16, 163, 127)
-            : Color.FromArgb(255, 25, 195, 125);
-        float cx = bounds.X + bounds.Width / 2f;
-        float cy = bounds.Y + bounds.Height / 2f;
-        float radius = Math.Min(bounds.Width, bounds.Height) * 0.46f;
-        float penWidth = Math.Max(1.25f, radius * 0.22f);
+        // Official monochrome OpenAI blossom (white on dark, near-black on light)
+        Color fillColor = lightTheme
+            ? Color.FromArgb(255, 24, 24, 27)
+            : Color.FromArgb(255, 245, 245, 245);
 
-        using var pen = new Pen(strokeColor, penWidth)
-        {
-            StartCap = LineCap.Round,
-            EndCap = LineCap.Round,
-            LineJoin = LineJoin.Round
-        };
+        GraphicsPath template = _cachedOpenAiPath ??= ParseSvgPath(OpenAiSvgPath);
+        using var scaled = (GraphicsPath)template.Clone();
+        float s = Math.Min(bounds.Width, bounds.Height) / 24f;
+        float tx = bounds.X + (bounds.Width - 24f * s) / 2f;
+        float ty = bounds.Y + (bounds.Height - 24f * s) / 2f;
+        using var matrix = new Matrix();
+        matrix.Translate(tx, ty);
+        matrix.Scale(s, s);
+        scaled.Transform(matrix);
 
-        float loopRadius = radius * 0.42f;
-        float offsetDist = radius * 0.45f;
-        for (int i = 0; i < 6; i++)
+        using var brush = new SolidBrush(fillColor);
+        graphics.FillPath(brush, scaled);
+    }
+
+    private static GraphicsPath ParseSvgPath(string d)
+    {
+        var path = new GraphicsPath(FillMode.Alternate);
+        int i = 0;
+        int len = d.Length;
+        char cmd = '\0';
+        double cx = 0, cy = 0, sx = 0, sy = 0;
+
+        void SkipSep()
         {
-            double angle = (i * 60d - 90d) * Math.PI / 180d;
-            float px = cx + (float)(Math.Cos(angle) * offsetDist);
-            float py = cy + (float)(Math.Sin(angle) * offsetDist);
-            float startDeg = (float)(i * 60d - 145d);
-            graphics.DrawArc(
-                pen,
-                px - loopRadius,
-                py - loopRadius,
-                loopRadius * 2f,
-                loopRadius * 2f,
-                startDeg,
-                215f);
+            while (i < len && (char.IsWhiteSpace(d[i]) || d[i] == ','))
+                i++;
         }
 
-        // Subtle inner hexagon link for unmistakable OpenAI blossom center
-        float innerR = radius * 0.26f;
-        var hex = new PointF[6];
-        for (int i = 0; i < 6; i++)
+        bool HasNumber()
         {
-            double a = (i * 60d - 60d) * Math.PI / 180d;
-            hex[i] = new PointF(cx + (float)(Math.Cos(a) * innerR), cy + (float)(Math.Sin(a) * innerR));
+            SkipSep();
+            if (i >= len) return false;
+            char c = d[i];
+            return char.IsDigit(c) || c == '+' || c == '-' || c == '.';
         }
-        using var innerPen = new Pen(strokeColor, Math.Max(1.0f, penWidth * 0.78f))
+
+        double ReadNumber()
         {
-            LineJoin = LineJoin.Round
-        };
-        graphics.DrawPolygon(innerPen, hex);
+            SkipSep();
+            int start = i;
+            if (i < len && (d[i] == '+' || d[i] == '-')) i++;
+            while (i < len && char.IsDigit(d[i])) i++;
+            if (i < len && d[i] == '.')
+            {
+                i++;
+                while (i < len && char.IsDigit(d[i])) i++;
+            }
+            if (i < len && (d[i] == 'e' || d[i] == 'E'))
+            {
+                i++;
+                if (i < len && (d[i] == '+' || d[i] == '-')) i++;
+                while (i < len && char.IsDigit(d[i])) i++;
+            }
+            return double.Parse(d[start..i], CultureInfo.InvariantCulture);
+        }
+
+        int ReadFlag()
+        {
+            SkipSep();
+            return d[i++] == '1' ? 1 : 0;
+        }
+
+        while (true)
+        {
+            SkipSep();
+            if (i >= len) break;
+            if (char.IsLetter(d[i]))
+                cmd = d[i++];
+
+            switch (cmd)
+            {
+                case 'M':
+                case 'm':
+                {
+                    bool first = true;
+                    while (HasNumber())
+                    {
+                        double x = ReadNumber(), y = ReadNumber();
+                        if (cmd == 'm') { x += cx; y += cy; }
+                        if (first)
+                        {
+                            path.StartFigure();
+                            sx = cx = x; sy = cy = y;
+                            first = false;
+                        }
+                        else
+                        {
+                            path.AddLine((float)cx, (float)cy, (float)x, (float)y);
+                            cx = x; cy = y;
+                        }
+                    }
+                    break;
+                }
+                case 'L':
+                case 'l':
+                    while (HasNumber())
+                    {
+                        double x = ReadNumber(), y = ReadNumber();
+                        if (cmd == 'l') { x += cx; y += cy; }
+                        path.AddLine((float)cx, (float)cy, (float)x, (float)y);
+                        cx = x; cy = y;
+                    }
+                    break;
+                case 'H':
+                case 'h':
+                    while (HasNumber())
+                    {
+                        double x = ReadNumber();
+                        if (cmd == 'h') x += cx;
+                        path.AddLine((float)cx, (float)cy, (float)x, (float)cy);
+                        cx = x;
+                    }
+                    break;
+                case 'V':
+                case 'v':
+                    while (HasNumber())
+                    {
+                        double y = ReadNumber();
+                        if (cmd == 'v') y += cy;
+                        path.AddLine((float)cx, (float)cy, (float)cx, (float)y);
+                        cy = y;
+                    }
+                    break;
+                case 'A':
+                case 'a':
+                    while (HasNumber())
+                    {
+                        double rx = ReadNumber(), ry = ReadNumber(), rot = ReadNumber();
+                        int largeArc = ReadFlag(), sweep = ReadFlag();
+                        double x = ReadNumber(), y = ReadNumber();
+                        if (cmd == 'a') { x += cx; y += cy; }
+                        AddSvgArc(path, cx, cy, rx, ry, rot, largeArc != 0, sweep != 0, x, y);
+                        cx = x; cy = y;
+                    }
+                    break;
+                case 'Z':
+                case 'z':
+                    path.CloseFigure();
+                    cx = sx; cy = sy;
+                    break;
+            }
+        }
+        return path;
+    }
+
+    private static void AddSvgArc(
+        GraphicsPath path,
+        double x1, double y1,
+        double rx, double ry,
+        double angleDeg,
+        bool largeArc,
+        bool sweep,
+        double x2, double y2)
+    {
+        if (Math.Abs(x1 - x2) < 1e-6 && Math.Abs(y1 - y2) < 1e-6)
+            return;
+        rx = Math.Abs(rx);
+        ry = Math.Abs(ry);
+        if (rx < 1e-6 || ry < 1e-6)
+        {
+            path.AddLine((float)x1, (float)y1, (float)x2, (float)y2);
+            return;
+        }
+
+        double phi = angleDeg * Math.PI / 180d;
+        double cosPhi = Math.Cos(phi), sinPhi = Math.Sin(phi);
+        double dx2 = (x1 - x2) / 2d, dy2 = (y1 - y2) / 2d;
+        double x1p = cosPhi * dx2 + sinPhi * dy2;
+        double y1p = -sinPhi * dx2 + cosPhi * dy2;
+
+        double lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+        if (lambda > 1d)
+        {
+            double s = Math.Sqrt(lambda);
+            rx *= s;
+            ry *= s;
+        }
+
+        double rx2 = rx * rx, ry2 = ry * ry;
+        double x1p2 = x1p * x1p, y1p2 = y1p * y1p;
+        double num = Math.Max(0d, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2);
+        double den = rx2 * y1p2 + ry2 * x1p2;
+        double coef = (largeArc == sweep ? -1d : 1d) * Math.Sqrt(num / Math.Max(1e-12, den));
+        double cxp = coef * (rx * y1p / ry);
+        double cyp = coef * (-ry * x1p / rx);
+
+        double cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2d;
+        double cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2d;
+
+        static double VecAngle(double ux, double uy, double vx, double vy)
+        {
+            double dot = ux * vx + uy * vy;
+            double mag = Math.Sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy));
+            double val = Math.Clamp(dot / Math.Max(1e-12, mag), -1d, 1d);
+            double ang = Math.Acos(val);
+            return (ux * vy - uy * vx) < 0 ? -ang : ang;
+        }
+
+        double theta1 = VecAngle(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+        double dtheta = VecAngle((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+        if (!sweep && dtheta > 0) dtheta -= 2 * Math.PI;
+        else if (sweep && dtheta < 0) dtheta += 2 * Math.PI;
+
+        int segments = Math.Max(1, (int)Math.Ceiling(Math.Abs(dtheta) / (Math.PI / 2d)));
+        double delta = dtheta / segments;
+        double t = (8d / 3d) * Math.Sin(delta / 4d) * Math.Sin(delta / 4d) / Math.Sin(delta / 2d);
+
+        double startAngle = theta1;
+        for (int seg = 0; seg < segments; seg++)
+        {
+            double endAngle = startAngle + delta;
+            double cos1 = Math.Cos(startAngle), sin1 = Math.Sin(startAngle);
+            double cos2 = Math.Cos(endAngle), sin2 = Math.Sin(endAngle);
+
+            double p1x = rx * cos1, p1y = ry * sin1;
+            double p2x = rx * cos2, p2y = ry * sin2;
+            double d1x = -rx * sin1, d1y = ry * cos1;
+            double d2x = -rx * sin2, d2y = ry * cos2;
+
+            double q1x = p1x + t * d1x, q1y = p1y + t * d1y;
+            double q2x = p2x - t * d2x, q2y = p2y - t * d2y;
+
+            PointF Map(double px, double py) => new(
+                (float)(cosPhi * px - sinPhi * py + cx),
+                (float)(sinPhi * px + cosPhi * py + cy));
+
+            path.AddBezier(Map(p1x, p1y), Map(q1x, q1y), Map(q2x, q2y), Map(p2x, p2y));
+            startAngle = endAngle;
+        }
     }
 
     private static void DrawGeminiIcon(Graphics graphics, Rectangle bounds)
