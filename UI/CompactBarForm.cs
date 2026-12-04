@@ -16,6 +16,7 @@ public sealed class CompactBarForm : Form
     private readonly ContextMenuStrip _contextMenu = new();
     private readonly ToolTip _quotaToolTip = new() { ShowAlways = true };
     private readonly System.Windows.Forms.Timer _activityPulseTimer = new() { Interval = 650 };
+    private readonly System.Windows.Forms.Timer _topMostTimer = new() { Interval = 500 };
     private string _visibleQuotaTooltip = "";
     private int _visiblePanelLeft;
     private int _visiblePanelRight;
@@ -83,6 +84,8 @@ public sealed class CompactBarForm : Form
             _activityPulseBright = !_activityPulseBright;
             RenderAtStoredPosition(updateZOrder: false);
         };
+        _topMostTimer.Tick += (_, _) => ReassertTopMost();
+        _topMostTimer.Start();
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -96,6 +99,7 @@ public sealed class CompactBarForm : Form
             _renderBitmap = null;
             _quotaToolTip.Dispose();
             _activityPulseTimer.Dispose();
+            _topMostTimer.Dispose();
             _contextMenu.Dispose();
         }
         base.Dispose(disposing);
@@ -209,6 +213,15 @@ public sealed class CompactBarForm : Form
         UpdateActivityAnimation();
         if (!_renderingSuspended && Visible && !_dragging)
             RenderAtStoredPosition(updateZOrder: false);
+    }
+
+    private void ReassertTopMost()
+    {
+        if (!Visible || !_settings.ShowCompactBar || _renderingSuspended || _dragging || _contextMenu.Visible || !IsHandleCreated)
+            return;
+        if (WindowState == FormWindowState.Minimized)
+            WindowState = FormWindowState.Normal;
+        SetWindowPos(Handle, HwndTopMost, 0, 0, 0, 0, SwpNoActivate | SwpNoMove | SwpNoSize | SwpShowWindow);
     }
 
     private void UpdateActivityAnimation()
@@ -891,6 +904,7 @@ public sealed class CompactBarForm : Form
     private const byte AcSrcAlpha = 1;
     private const uint UlwAlpha = 0x00000002;
     private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpShowWindow = 0x0040;
     private const uint MonitorDefaultToNearest = 0x00000002;
