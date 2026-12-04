@@ -18,8 +18,10 @@ internal static class CompactBarRenderer
     private static readonly string[] LinearPanelTitles = ["5H", "WK", "00m", "00h", "00d"];
 
     internal enum Element { Panel, Label, Bar, Percent, ResetTime, ActivityDot }
+    internal enum ProviderKind { ChatGpt, Gemini, Claude }
     internal sealed record HitRegion(PanelId Panel, Element Element, Rectangle Bounds);
     internal sealed record PanelLayout(PanelId Panel, Rectangle Bounds, Rectangle Content, Rectangle Reset);
+    internal sealed record ProviderColumnBounds(ProviderKind Provider, Rectangle Bounds);
     private readonly record struct BrandBadge(ProviderBrand Brand, Rectangle Bounds, bool DrawDividerBefore, int DividerX, int DividerTop, int DividerBottom);
 
     internal static string FormatResetTime(DateTimeOffset? resetsAt, bool weekly, DateTimeOffset now)
@@ -96,6 +98,93 @@ internal static class CompactBarRenderer
 
     internal static List<PanelLayout> Layout(AppSettings settings, float scale, int taskbarHeight) =>
         ComputeLayout(settings, scale, taskbarHeight).Panels;
+
+    internal static List<ProviderColumnBounds> GetProviderColumns(AppSettings settings, float scale, int taskbarHeight)
+    {
+        var (panels, badges) = ComputeLayout(settings, scale, taskbarHeight);
+        var byProvider = new Dictionary<ProviderKind, Rectangle>();
+
+        void Merge(ProviderKind kind, Rectangle rect)
+        {
+            if (byProvider.TryGetValue(kind, out Rectangle existing))
+                byProvider[kind] = Rectangle.Union(existing, rect);
+            else
+                byProvider[kind] = rect;
+        }
+
+        foreach (PanelLayout panel in panels)
+        {
+            ProviderKind? kind = panel.Panel switch
+            {
+                PanelId.FiveHour or PanelId.Weekly or PanelId.FiveHourReset or PanelId.WeeklyReset or PanelId.CodexActivity => ProviderKind.ChatGpt,
+                PanelId.GeminiFiveHour or PanelId.GeminiWeekly => ProviderKind.Gemini,
+                PanelId.ClaudeFiveHour or PanelId.ClaudeWeekly => ProviderKind.Claude,
+                _ => null
+            };
+            if (kind is not null)
+                Merge(kind.Value, panel.Bounds);
+        }
+
+        foreach (BrandBadge badge in badges)
+        {
+            ProviderKind kind = badge.Brand switch
+            {
+                ProviderBrand.Gemini => ProviderKind.Gemini,
+                ProviderBrand.Claude => ProviderKind.Claude,
+                _ => ProviderKind.ChatGpt
+            };
+            Merge(kind, badge.Bounds);
+        }
+
+        // Keep ChatGPT activity dot separate so hovering Claude isn't overlapped by ChatGPT union!
+        // Recompute cleanly excluding CodexActivity from ChatGPT's bounding box, and return CodexActivity as ChatGpt separately.
+        var result = new List<ProviderColumnBounds>(4);
+        byProvider.Clear();
+        PanelLayout? activityPanel = null;
+        foreach (PanelLayout panel in panels)
+        {
+            if (panel.Panel == PanelId.CodexActivity)
+            {
+                activityPanel = panel;
+                continue;
+            }
+            ProviderKind? kind = panel.Panel switch
+            {
+                PanelId.FiveHour or PanelId.Weekly or PanelId.FiveHourReset or PanelId.WeeklyReset => ProviderKind.ChatGpt,
+                PanelId.GeminiFiveHour or PanelId.GeminiWeekly => ProviderKind.Gemini,
+                PanelId.ClaudeFiveHour or PanelId.ClaudeWeekly => ProviderKind.Claude,
+                _ => null
+            };
+            if (kind is not null)
+                Merge(kind.Value, panel.Bounds);
+        }
+        foreach (BrandBadge badge in badges)
+        {
+            ProviderKind kind = badge.Brand switch
+            {
+                ProviderBrand.Gemini => ProviderKind.Gemini,
+                ProviderBrand.Claude => ProviderKind.Claude,
+                _ => ProviderKind.ChatGpt
+            };
+            Merge(kind, badge.Bounds);
+        }
+        foreach (var (provider, bounds) in byProvider)
+            result.Add(new ProviderColumnBounds(provider, bounds));
+        if (activityPanel is not null)
+            result.Add(new ProviderColumnBounds(ProviderKind.ChatGpt, activityPanel.Bounds));
+        return result;
+    }
+
+    internal static void DrawProviderIcon(Graphics graphics, ProviderKind provider, Rectangle bounds, bool lightTheme, float scale)
+    {
+        ProviderBrand brand = provider switch
+        {
+            ProviderKind.Gemini => ProviderBrand.Gemini,
+            ProviderKind.Claude => ProviderBrand.Claude,
+            _ => ProviderBrand.ChatGpt
+        };
+        DrawProviderBrandIcon(graphics, brand, bounds, lightTheme, scale);
+    }
 
     private static (List<PanelLayout> Panels, List<BrandBadge> Badges) ComputeLayout(
         AppSettings settings, float scale, int taskbarHeight)

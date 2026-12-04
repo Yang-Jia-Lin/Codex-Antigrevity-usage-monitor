@@ -15,9 +15,12 @@ public sealed class CompactBarForm : Form
     private readonly ToolStripMenuItem _hideMenu = new();
     private readonly ContextMenuStrip _contextMenu = new();
     private readonly ToolTip _quotaToolTip = new() { ShowAlways = true };
+    private readonly ProviderHoverPopup _hoverPopup = new();
     private readonly System.Windows.Forms.Timer _activityPulseTimer = new() { Interval = 650 };
     private readonly System.Windows.Forms.Timer _topMostTimer = new() { Interval = 500 };
     private string _visibleQuotaTooltip = "";
+    private CompactBarRenderer.ProviderKind? _hoveredProvider;
+    private List<CompactBarRenderer.ProviderColumnBounds> _providerColumns = [];
     private int _visiblePanelLeft;
     private int _visiblePanelRight;
     private AppSettings _settings = new();
@@ -98,6 +101,7 @@ public sealed class CompactBarForm : Form
             _renderBitmap?.Dispose();
             _renderBitmap = null;
             _quotaToolTip.Dispose();
+            _hoverPopup.Dispose();
             _activityPulseTimer.Dispose();
             _topMostTimer.Dispose();
             _contextMenu.Dispose();
@@ -219,6 +223,12 @@ public sealed class CompactBarForm : Form
     {
         if (!Visible || !_settings.ShowCompactBar || _renderingSuspended || _dragging || _contextMenu.Visible || !IsHandleCreated)
             return;
+        if (_hoverPopup.Visible && GetWindowRect(Handle, out NativeRect rect))
+        {
+            Point cursor = PhysicalCursorPosition();
+            if (cursor.X < rect.Left || cursor.X > rect.Right || cursor.Y < rect.Top || cursor.Y > rect.Bottom)
+                HideQuotaTooltip();
+        }
         if (WindowState == FormWindowState.Minimized)
             WindowState = FormWindowState.Normal;
         SetWindowPos(Handle, HwndTopMost, 0, 0, 0, 0, SwpNoActivate | SwpNoMove | SwpNoSize | SwpShowWindow);
@@ -503,25 +513,74 @@ public sealed class CompactBarForm : Form
             themeResolved: true,
             activityState: _activityState,
             activityPulseBright: _activityPulseBright);
+        _providerColumns = CompactBarRenderer.GetProviderColumns(
+            RenderSettings(),
+            scale,
+            Math.Max(1, logicalSize.Height - Math.Max(1, (int)Math.Round(4 * scale))));
     }
 
     private void UpdateQuotaTooltip(Point clientPoint)
     {
-        string text = "";
-        if (!_dragging && !_contextMenu.Visible && ClientRectangle.Contains(clientPoint))
-            text = CompactBarRenderer.FormatResetTooltip(_snapshot, _settings.Language, _activityState, _settings.PercentageMode);
-        if (_visibleQuotaTooltip == text) return;
-        HideQuotaTooltip();
-        if (text.Length == 0) return;
-        _visibleQuotaTooltip = text;
-        if (IsHandleCreated && Visible)
+        if (_dragging || _contextMenu.Visible || !ClientRectangle.Contains(clientPoint) || !IsHandleCreated || !Visible)
         {
-            Size measured = TextRenderer.MeasureText(text, SystemFonts.MessageBoxFont);
-            var tooltipSize = new Size(measured.Width + 12, measured.Height + 8);
-            Point anchor = EdgeAlignedQuotaTooltipLocation(ClientSize, _visiblePanelLeft, _visiblePanelRight, tooltipSize,
-                PointToScreen(Point.Empty), Screen.FromControl(this).Bounds);
-            _quotaToolTip.Show(text, this, anchor);
+            HideQuotaTooltip();
+            return;
         }
+
+        float userScale = UserScale(_settings.CompactBarScalePercent);
+        var logicalPoint = new Point(
+            (int)Math.Round(clientPoint.X / userScale),
+            (int)Math.Round(clientPoint.Y / userScale));
+
+        CompactBarRenderer.ProviderColumnBounds? hit = null;
+        foreach (CompactBarRenderer.ProviderColumnBounds column in _providerColumns)
+        {
+            if (column.Bounds.Contains(logicalPoint))
+            {
+                hit = column;
+                break;
+            }
+        }
+
+        if (hit is null && _providerColumns.Count > 0)
+        {
+            // Snap cleanly to the horizontally nearest provider column when hovering a divider gap
+            hit = _providerColumns
+                .OrderBy(c => Math.Abs(logicalPoint.X - (c.Bounds.Left + c.Bounds.Width / 2)))
+                .First();
+        }
+
+        if (hit is null)
+        {
+            HideQuotaTooltip();
+            return;
+        }
+
+        if (_hoveredProvider == hit.Provider && _hoverPopup.Visible)
+            return;
+
+        _hoveredProvider = hit.Provider;
+        _visibleQuotaTooltip = hit.Provider.ToString();
+
+        Point barOrigin = GetWindowRect(Handle, out NativeRect rect)
+            ? new Point(rect.Left, rect.Top)
+            : PointToScreen(Point.Empty);
+        var targetScreenRect = new Rectangle(
+            barOrigin.X + (int)Math.Round(hit.Bounds.X * userScale),
+            barOrigin.Y,
+            Math.Max(1, (int)Math.Round(hit.Bounds.Width * userScale)),
+            Height);
+
+        uint dpi = _renderBitmapDpi > 0 ? _renderBitmapDpi : (uint)Math.Max(96, DeviceDpi);
+        _hoverPopup.ShowForProvider(
+            hit.Provider,
+            targetScreenRect,
+            Screen.FromPoint(barOrigin).Bounds,
+            RenderSettings(),
+            _snapshot,
+            _activityState,
+            _renderScale,
+            dpi);
     }
 
     internal static (int Left, int Right) VisiblePanelHorizontalBounds(
@@ -555,6 +614,8 @@ public sealed class CompactBarForm : Form
     {
         _quotaToolTip.Hide(this);
         _quotaToolTip.SetToolTip(this, "");
+        _hoverPopup.Dismiss();
+        _hoveredProvider = null;
         _visibleQuotaTooltip = "";
     }
 
