@@ -397,6 +397,8 @@ public sealed class AntigravityUsageClient : IDisposable
         startInfo.Environment["NO_COLOR"] = "1";
         startInfo.Environment["TERM"] = "dumb";
         startInfo.Environment["BROWSER"] = "false";
+        startInfo.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
+        startInfo.Environment["AGY_CLI_NONINTERACTIVE_HEADLESS"] = "true";
 
         if (executablePath.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
             || executablePath.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
