@@ -476,7 +476,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         lock (_processLock)
         {
             _consecutiveFailures = Math.Min(_consecutiveFailures + 1, 6);
-            delay = TimeSpan.FromSeconds(Math.Min(30, 1 << (_consecutiveFailures - 1)));
+            delay = TimeSpan.FromSeconds(Math.Min(60, 2 << (_consecutiveFailures - 1)));
             _nextStartAttempt = DateTimeOffset.UtcNow + delay;
         }
         AppLog.Error($"Codex app-server connection failed; retrying after {delay.TotalSeconds:0}s.", exception);
@@ -523,12 +523,27 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             StandardInputEncoding = Utf8NoBom,
             StandardOutputEncoding = Utf8NoBom,
             StandardErrorEncoding = Utf8NoBom,
-            CreateNoWindow = true
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden
         };
         return startInfo;
     }
 
     private static string ResolveExecutable(string configuredExecutable)
+    {
+        string resolved = ResolvePathCandidate(configuredExecutable);
+        if (OperatingSystem.IsWindows()
+            && (resolved.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
+                || resolved.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)))
+        {
+            string? nativeBinary = TryResolveNativeCodexFromNpmShim(resolved);
+            if (!string.IsNullOrWhiteSpace(nativeBinary))
+                return nativeBinary;
+        }
+        return resolved;
+    }
+
+    private static string ResolvePathCandidate(string configuredExecutable)
     {
         if (Path.IsPathFullyQualified(configuredExecutable) || configuredExecutable.Contains(Path.DirectorySeparatorChar))
             return configuredExecutable;
@@ -549,6 +564,33 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         }
 
         return configuredExecutable;
+    }
+
+    private static string? TryResolveNativeCodexFromNpmShim(string shimPath)
+    {
+        try
+        {
+            string? shimDir = Path.GetDirectoryName(shimPath);
+            if (string.IsNullOrWhiteSpace(shimDir))
+                return null;
+
+            bool isArm64 = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
+                == System.Runtime.InteropServices.Architecture.Arm64;
+            string pkg = isArm64 ? "codex-win32-arm64" : "codex-win32-x64";
+            string triple = isArm64 ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+
+            string[] candidates =
+            [
+                Path.Combine(shimDir, "node_modules", "@openai", "codex", "node_modules", "@openai", pkg, "vendor", triple, "bin", "codex.exe"),
+                Path.Combine(shimDir, "node_modules", "@openai", pkg, "vendor", triple, "bin", "codex.exe"),
+                Path.Combine(shimDir, "node_modules", "@openai", "codex", "vendor", triple, "bin", "codex.exe")
+            ];
+            return candidates.FirstOrDefault(File.Exists);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public async ValueTask DisposeAsync()

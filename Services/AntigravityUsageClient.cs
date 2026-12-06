@@ -1,38 +1,88 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using CodexUsageMonitor.Models;
 
 namespace CodexUsageMonitor.Services;
 
-public sealed class AntigravityUsageClient
+public enum AntigravityFailureKind
+{
+    None,
+    NetworkUnreachable,
+    AuthOrTimeout,
+    Other
+}
+
+public readonly record struct AntigravityQueryResult(
+    AntigravityUsageSnapshot Snapshot,
+    AntigravityFailureKind FailureKind);
+
+public sealed class AntigravityUsageClient : IDisposable
 {
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    private static readonly string[] ReachabilityProbeUrls =
+    [
+        "https://oauth2.googleapis.com/",
+        "https://daily-cloudcode-pa.googleapis.com/"
+    ];
+
     private readonly string _executable;
+    private readonly HttpClient _probeClient;
 
     public AntigravityUsageClient(string? executable = null)
     {
         _executable = string.IsNullOrWhiteSpace(executable) ? "agy" : executable.Trim();
+        _probeClient = new HttpClient(new HttpClientHandler
+        {
+            UseProxy = true,
+            AllowAutoRedirect = false
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(4)
+        };
     }
 
-    public async Task<AntigravityUsageSnapshot> GetUsageAsync(CancellationToken cancellationToken)
+    public async Task<AntigravityUsageSnapshot> GetUsageAsync(CancellationToken cancellationToken) =>
+        (await QueryUsageAsync(cancellationToken)).Snapshot;
+
+    public async Task<AntigravityQueryResult> QueryUsageAsync(CancellationToken cancellationToken)
     {
         try
         {
+            // Fast HTTPS reachability pre-check BEFORE launching agy.exe.
+            // When offline or proxy is down, agy's silent keyring refresh hits EOF and falls back
+            // to launching the system browser for interactive OAuth. Skipping agy when Google endpoints
+            // are unreachable prevents browser login tab spam and console window flashes.
+            if (!await AreEndpointsReachableAsync(cancellationToken).ConfigureAwait(false))
+            {
+                const string offlineMsg = "Antigravity 网络/代理暂不可达，已跳过查询以避免弹出登录页。";
+                return new AntigravityQueryResult(
+                    new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, offlineMsg),
+                    AntigravityFailureKind.NetworkUnreachable);
+            }
+
             string resolvedPath = ResolveExecutable(_executable);
             ProcessStartInfo startInfo = CreateStartInfo(resolvedPath);
 
             using var process = new Process { StartInfo = startInfo };
             if (!process.Start())
-                return new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, "Failed to start agy CLI.");
+            {
+                return new AntigravityQueryResult(
+                    new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, "Failed to start agy CLI."),
+                    AntigravityFailureKind.Other);
+            }
+
+            // Immediately close redirected stdin so agy treats this invocation as strictly non-interactive.
+            try { process.StandardInput.Close(); } catch { }
 
             Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
             Task<string> stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
 
             try
             {
-                await process.WaitForExitAsync(cancellationToken);
+                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -40,29 +90,115 @@ public sealed class AntigravityUsageClient
                 throw;
             }
 
-            string stdout = await stdoutTask;
-            string stderr = await stderrTask;
+            string stdout = await stdoutTask.ConfigureAwait(false);
+            string stderr = await stderrTask.ConfigureAwait(false);
 
             if (process.ExitCode != 0)
             {
                 string detail = !string.IsNullOrWhiteSpace(stderr)
                     ? stderr.Trim()
-                    : $"agy CLI exited with code {process.ExitCode}.";
-                return new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, detail);
+                    : !string.IsNullOrWhiteSpace(stdout)
+                        ? stdout.Trim()
+                        : $"agy CLI exited with code {process.ExitCode}.";
+
+                AntigravityFailureKind kind = ClassifyError(detail);
+                AppLog.Warning($"Antigravity CLI exited with code {process.ExitCode} ({kind}): {Truncate(detail, 240)}");
+                return new AntigravityQueryResult(
+                    new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, Truncate(detail, 180)),
+                    kind);
             }
 
-            return ParseOutput(stdout);
+            AntigravityUsageSnapshot parsed = ParseOutput(stdout);
+            if (!string.IsNullOrWhiteSpace(parsed.Error) && !parsed.HasAnyQuota)
+            {
+                return new AntigravityQueryResult(parsed, ClassifyError(parsed.Error));
+            }
+
+            return new AntigravityQueryResult(parsed, AntigravityFailureKind.None);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, "Antigravity usage query timed out.");
+            // A timeout on agy usage is the primary signature of agy blocking on interactive OAuth login.
+            const string timeoutMsg = "Antigravity 查询超时（可能登录已失效），已暂停自动轮询，请确认登录后右键刷新。";
+            AppLog.Warning("Antigravity usage query timed out; tripping auth circuit breaker.");
+            return new AntigravityQueryResult(
+                new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, timeoutMsg),
+                AntigravityFailureKind.AuthOrTimeout);
         }
         catch (Exception exception)
         {
             AppLog.Warning($"Antigravity usage query failed ({exception.GetType().Name}): {exception.Message}");
-            return new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, exception.Message);
+            return new AntigravityQueryResult(
+                new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, exception.Message),
+                ClassifyError(exception.Message));
         }
     }
+
+    private async Task<bool> AreEndpointsReachableAsync(CancellationToken cancellationToken)
+    {
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        probeCts.CancelAfter(TimeSpan.FromSeconds(4));
+
+        Task<bool>[] checks = ReachabilityProbeUrls
+            .Select(url => ProbeHostAsync(url, probeCts.Token))
+            .ToArray();
+
+        bool[] results = await Task.WhenAll(checks).ConfigureAwait(false);
+        return results.All(ok => ok);
+    }
+
+    private async Task<bool> ProbeHostAsync(string url, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Head, url);
+            using HttpResponseMessage response = await _probeClient
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+            // Any HTTP status code (including 404/405) proves TCP + TLS + proxy succeeded.
+            return (int)response.StatusCode >= 100;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static AntigravityFailureKind ClassifyError(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return AntigravityFailureKind.Other;
+
+        string lower = message.ToLowerInvariant();
+        if (lower.Contains("not logged in")
+            || lower.Contains("unauthenticated")
+            || lower.Contains("unauthorized")
+            || lower.Contains("oauth")
+            || lower.Contains("sign in")
+            || lower.Contains("login")
+            || lower.Contains("invalid_grant")
+            || lower.Contains("token expired"))
+        {
+            return AntigravityFailureKind.AuthOrTimeout;
+        }
+
+        if (lower.Contains("eof")
+            || lower.Contains("tls handshake")
+            || lower.Contains("timeout")
+            || lower.Contains("no such host")
+            || lower.Contains("connection refused")
+            || lower.Contains("connection reset")
+            || lower.Contains("network")
+            || lower.Contains("proxy"))
+        {
+            return AntigravityFailureKind.NetworkUnreachable;
+        }
+
+        return AntigravityFailureKind.Other;
+    }
+
+    private static string Truncate(string text, int maxLen) =>
+        text.Length <= maxLen ? text : text[..maxLen] + "…";
 
     internal static AntigravityUsageSnapshot ParseOutput(string stdout)
     {
@@ -249,11 +385,18 @@ public sealed class AntigravityUsageClient
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Utf8NoBom,
             StandardErrorEncoding = Utf8NoBom
         };
+
+        startInfo.Environment["CI"] = "1";
+        startInfo.Environment["NO_COLOR"] = "1";
+        startInfo.Environment["TERM"] = "dumb";
+        startInfo.Environment["BROWSER"] = "false";
 
         if (executablePath.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
             || executablePath.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
@@ -268,10 +411,12 @@ public sealed class AntigravityUsageClient
             startInfo.FileName = executablePath;
         }
 
-        startInfo.ArgumentList.Add("-p");
-        startInfo.ArgumentList.Add("/usage");
-        startInfo.ArgumentList.Add("--output-format");
-        startInfo.ArgumentList.Add("json");
+        // Use dedicated `usage --json` subcommand and discard per-run CLI log files (`--log-file NUL`)
+        // to avoid polluting ~/.gemini/antigravity-cli/log with thousands of log files.
+        startInfo.ArgumentList.Add("--log-file");
+        startInfo.ArgumentList.Add("NUL");
+        startInfo.ArgumentList.Add("usage");
+        startInfo.ArgumentList.Add("--json");
         return startInfo;
     }
 
@@ -286,5 +431,10 @@ public sealed class AntigravityUsageClient
         {
             // Best-effort cleanup.
         }
+    }
+
+    public void Dispose()
+    {
+        _probeClient.Dispose();
     }
 }

@@ -2,6 +2,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using CodexUsageMonitor.Models;
 using CodexUsageMonitor.Services;
+using Microsoft.Win32;
 
 namespace CodexUsageMonitor.UI;
 
@@ -44,8 +45,18 @@ public sealed class UsageMonitorContext : ApplicationContext
     private bool _installingUpdate;
     private bool _exiting;
     private bool _startupReadySignaled;
+    private bool _sessionLocked;
+    private bool _powerSuspended;
+    private bool _skippedRefreshWhileAway;
+    private bool _agyAuthCircuitOpen;
+    private int _agyConsecutiveFailures;
+    private long _agyNextAllowedTick;
+    private long _agyLastAttemptTick = long.MinValue;
+    private readonly System.Windows.Forms.Timer _resumeTimer = new();
     private DateTimeOffset? _lastSuccessfulRefresh;
     private long _lastActivitySampleTick = long.MinValue;
+    private const long IdleAfkThresholdMs = 5 * 60 * 1000;
+    private const long AgyMinAutoPollIntervalMs = 120 * 1000;
 
     public UsageMonitorContext(Action? startupReady = null)
     {
@@ -59,7 +70,7 @@ public sealed class UsageMonitorContext : ApplicationContext
         _uiDispatcher.CreateControl();
         _compactBar = new CompactBarHost(PostToUi);
         _compactBar.SettingsRequested += (_, _) => ShowSettings();
-        _compactBar.RefreshRequested += async (_, _) => await RefreshAsync();
+        _compactBar.RefreshRequested += async (_, _) => await RefreshAsync(manual: true);
         _compactBar.ResetTimeToggleRequested += (_, _) => ToggleResetTimeDisplay();
         _compactBar.HideRequested += (_, _) => SetCompactBarVisible(false);
         _compactBar.PositionChanged += position =>
@@ -71,7 +82,7 @@ public sealed class UsageMonitorContext : ApplicationContext
 
         var menu = new ContextMenuStrip();
         _statusMenu.Click += (_, _) => ShowStatus();
-        _refreshMenu.Click += async (_, _) => await RefreshAsync();
+        _refreshMenu.Click += async (_, _) => await RefreshAsync(manual: true);
         _showBarMenu.Click += (_, _) => ToggleCompactBar();
         _settingsMenu.Click += (_, _) => ShowSettings();
         _resetPositionMenu.Click += (_, _) => _compactBar.ResetPosition();
@@ -105,9 +116,17 @@ public sealed class UsageMonitorContext : ApplicationContext
         };
 
         _usageTimer = new System.Windows.Forms.Timer();
-        _usageTimer.Tick += async (_, _) => await RefreshAsync();
+        _usageTimer.Tick += async (_, _) => await RefreshAsync(manual: false);
         _systemTimer = new System.Windows.Forms.Timer { Interval = 1000 };
         _systemTimer.Tick += (_, _) => OnSystemTimerTick();
+        _resumeTimer.Tick += async (_, _) =>
+        {
+            _resumeTimer.Stop();
+            if (!_exiting && !_sessionLocked && !_powerSuspended)
+                await RefreshAsync(manual: false);
+        };
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
         _updateTimer = new System.Windows.Forms.Timer
         {
             Interval = (int)TimeSpan.FromHours(6).TotalMilliseconds
@@ -118,51 +137,161 @@ public sealed class UsageMonitorContext : ApplicationContext
         ApplySettings(startTimer: true);
         ShowSettingsRecovery(settingsLoad);
 
-        _ = RefreshAsync();
+        _ = RefreshAsync(manual: true);
         _uiDispatcher.BeginInvoke(PrepareSettingsForm);
     }
 
-    private async Task RefreshAsync()
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        PostToUi(() =>
+        {
+            if (_exiting) return;
+            switch (e.Reason)
+            {
+                case SessionSwitchReason.SessionLock:
+                case SessionSwitchReason.SessionLogoff:
+                case SessionSwitchReason.ConsoleDisconnect:
+                case SessionSwitchReason.RemoteDisconnect:
+                    _sessionLocked = true;
+                    _resumeTimer.Stop();
+                    AppLog.Info($"Session paused ({e.Reason}); background polling suspended.");
+                    break;
+                case SessionSwitchReason.SessionUnlock:
+                case SessionSwitchReason.ConsoleConnect:
+                case SessionSwitchReason.RemoteConnect:
+                    _sessionLocked = false;
+                    _skippedRefreshWhileAway = false;
+                    AppLog.Info($"Session resumed ({e.Reason}); scheduling refresh after settle delay.");
+                    ScheduleResumeRefresh(5000);
+                    break;
+            }
+        });
+    }
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        PostToUi(() =>
+        {
+            if (_exiting) return;
+            if (e.Mode == PowerModes.Suspend)
+            {
+                _powerSuspended = true;
+                _resumeTimer.Stop();
+                AppLog.Info("System suspending; background polling suspended.");
+            }
+            else if (e.Mode == PowerModes.Resume)
+            {
+                _powerSuspended = false;
+                _skippedRefreshWhileAway = false;
+                AppLog.Info("System resumed; scheduling refresh after network settle delay.");
+                ScheduleResumeRefresh(8000);
+            }
+        });
+    }
+
+    private void ScheduleResumeRefresh(int delayMs)
+    {
+        _resumeTimer.Stop();
+        _resumeTimer.Interval = delayMs;
+        _resumeTimer.Start();
+    }
+
+    private async Task RefreshAsync(bool manual = false)
     {
         if (_refreshing)
             return;
+        if (!manual && (_sessionLocked || _powerSuspended))
+        {
+            _skippedRefreshWhileAway = true;
+            return;
+        }
+        if (!manual && GetUserIdleMilliseconds() >= IdleAfkThresholdMs)
+        {
+            _skippedRefreshWhileAway = true;
+            return;
+        }
+
         _refreshing = true;
-        _resetRefreshGate.RecordRefreshAttempt(Environment.TickCount64);
+        long nowTick = Environment.TickCount64;
+        _resetRefreshGate.RecordRefreshAttempt(nowTick);
         try
         {
             using var codexTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            using var agyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            using var agyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(18));
             using var ccTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 
             bool wantCodex = _settings.EnableCodex;
             bool wantAgy = _settings.EnableAntigravity && (_settings.ShowAntigravityGemini || _settings.ShowAntigravityClaude);
             bool wantCc = _settings.EnableClaudeCode;
 
+            if (manual)
+            {
+                _agyAuthCircuitOpen = false;
+                _agyConsecutiveFailures = 0;
+                _agyNextAllowedTick = 0;
+            }
+
+            bool runAgy = wantAgy && (manual || (
+                !_agyAuthCircuitOpen
+                && nowTick >= _agyNextAllowedTick
+                && (_agyLastAttemptTick == long.MinValue || nowTick - _agyLastAttemptTick >= AgyMinAutoPollIntervalMs)));
+
+            if (runAgy)
+                _agyLastAttemptTick = nowTick;
+
             Task<UsageSnapshot> codexTask = wantCodex
                 ? _client.GetUsageAsync(codexTimeout.Token)
                 : Task.FromResult(new UsageSnapshot(null, null, null, null, DateTimeOffset.Now));
-            Task<AntigravityUsageSnapshot> agyTask = wantAgy
-                ? _agyClient.GetUsageAsync(agyTimeout.Token)
-                : Task.FromResult(AntigravityUsageSnapshot.Empty);
+            Task<AntigravityQueryResult>? agyTask = runAgy
+                ? _agyClient.QueryUsageAsync(agyTimeout.Token)
+                : null;
             Task<ClaudeCodeUsageSnapshot> ccTask = wantCc
                 ? _claudeCodeClient.GetUsageAsync(ccTimeout.Token)
                 : Task.FromResult(ClaudeCodeUsageSnapshot.Empty);
 
-            await Task.WhenAll(codexTask, agyTask, ccTask);
+            if (agyTask is not null)
+                await Task.WhenAll(codexTask, agyTask, ccTask);
+            else
+                await Task.WhenAll(codexTask, ccTask);
 
             UsageSnapshot codexSnapshot = await codexTask;
-            AntigravityUsageSnapshot agySnapshot = await agyTask;
             ClaudeCodeUsageSnapshot ccSnapshot = await ccTask;
 
-            if (wantAgy)
-            {
-                if (agySnapshot.HasAnyQuota) _antigravitySnapshot = agySnapshot;
-                else if (_antigravitySnapshot.HasAnyQuota) _antigravitySnapshot = _antigravitySnapshot with { Error = agySnapshot.Error };
-                else _antigravitySnapshot = agySnapshot;
-            }
-            else
+            if (!wantAgy)
             {
                 _antigravitySnapshot = AntigravityUsageSnapshot.Empty;
+            }
+            else if (agyTask is not null)
+            {
+                AntigravityQueryResult agyResult = await agyTask;
+                AntigravityUsageSnapshot agySnapshot = agyResult.Snapshot;
+                if (agySnapshot.HasAnyQuota)
+                {
+                    _antigravitySnapshot = agySnapshot;
+                    _agyAuthCircuitOpen = false;
+                    _agyConsecutiveFailures = 0;
+                    _agyNextAllowedTick = 0;
+                }
+                else
+                {
+                    if (_antigravitySnapshot.HasAnyQuota)
+                        _antigravitySnapshot = _antigravitySnapshot with { Error = agySnapshot.Error };
+                    else
+                        _antigravitySnapshot = agySnapshot;
+
+                    if (agyResult.FailureKind == AntigravityFailureKind.AuthOrTimeout)
+                    {
+                        _agyAuthCircuitOpen = true;
+                        AppLog.Warning("Antigravity auto-polling paused (auth/timeout circuit breaker open). Right-click Refresh to retry.");
+                    }
+                    else if (agyResult.FailureKind != AntigravityFailureKind.None)
+                    {
+                        _agyConsecutiveFailures = Math.Min(_agyConsecutiveFailures + 1, 4);
+                        int backoffMinutes = _agyConsecutiveFailures switch { 1 => 2, 2 => 5, 3 => 10, _ => 15 };
+                        _agyNextAllowedTick = Environment.TickCount64 + backoffMinutes * 60_000L;
+                        AppLog.Info($"Antigravity transient failure #{_agyConsecutiveFailures}; backing off for {backoffMinutes} min.");
+                    }
+                }
             }
 
             if (wantCc)
@@ -236,10 +365,19 @@ public sealed class UsageMonitorContext : ApplicationContext
 
     private void OnSystemTimerTick()
     {
+        if (_sessionLocked || _powerSuspended)
+            return;
+
         if (_settings.EnableSystemMetrics)
             RefreshSystemUsage();
 
         long tick = Environment.TickCount64;
+        if (_skippedRefreshWhileAway && !_refreshing && GetUserIdleMilliseconds() < 15_000)
+        {
+            _skippedRefreshWhileAway = false;
+            _ = RefreshAsync(manual: false);
+        }
+
         if (_settings.EnableCodex && _settings.ShowActivityPanel
             && (tick - _lastActivitySampleTick >= 3000 || _lastActivitySampleTick == long.MinValue))
         {
@@ -247,7 +385,7 @@ public sealed class UsageMonitorContext : ApplicationContext
             _ = RefreshActivityAsync();
         }
         if (_resetRefreshGate.ShouldRefresh(_snapshot, DateTimeOffset.Now, tick, _refreshing))
-            _ = RefreshAsync();
+            _ = RefreshAsync(manual: false);
     }
 
     private async Task RefreshActivityAsync()
@@ -485,12 +623,13 @@ public sealed class UsageMonitorContext : ApplicationContext
         }
         if (agyExecutableChanged)
         {
+            _agyClient.Dispose();
             _agyClient = new AntigravityUsageClient(_settings.AgyExecutable);
         }
 
         ApplySettings(startTimer: true);
         UpdateDisplay();
-        _ = RefreshAsync();
+        _ = RefreshAsync(manual: true);
         QueuePrepareSettingsForm();
     }
 
@@ -833,6 +972,8 @@ public sealed class UsageMonitorContext : ApplicationContext
             return;
         _exiting = true;
         AppLog.Info("Application shutdown started.");
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _lifetimeCancellation.Cancel();
         _activeUpdateCancellation?.Cancel();
         _settingsForm?.Close();
@@ -840,16 +981,19 @@ public sealed class UsageMonitorContext : ApplicationContext
         _preparedSettingsForm = null;
         _usageTimer.Stop();
         _systemTimer.Stop();
+        _resumeTimer.Stop();
         _updateTimer.Stop();
         _trayIcon.Visible = false;
         _compactBar.Dispose();
         _activityMonitor.Dispose();
         _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _agyClient.Dispose();
         _claudeCodeClient.Dispose();
         _updateService.Dispose();
         _trayIcon.Dispose();
         _usageTimer.Dispose();
         _systemTimer.Dispose();
+        _resumeTimer.Dispose();
         _updateTimer.Dispose();
         _lifetimeCancellation.Dispose();
         _uiDispatcher.Dispose();
@@ -895,6 +1039,26 @@ public sealed class UsageMonitorContext : ApplicationContext
     }
 
     private const int SwRestore = 9;
+
+    private static long GetUserIdleMilliseconds()
+    {
+        var info = new LastInputInfo { cbSize = (uint)Marshal.SizeOf<LastInputInfo>() };
+        if (!GetLastInputInfo(ref info))
+            return 0;
+        uint elapsed = unchecked((uint)Environment.TickCount - info.dwTime);
+        return elapsed;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetLastInputInfo(ref LastInputInfo plii);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetLastActivePopup(IntPtr window);
