@@ -26,6 +26,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     private int _nextRequestId;
     private int _consecutiveFailures;
     private DateTimeOffset _nextStartAttempt = DateTimeOffset.MinValue;
+    private DateTime _authFileWriteTimeUtc = DateTime.MinValue;
+    private volatile bool _authReloadRequired;
     private string? _lastError;
     private bool _disposing;
 
@@ -51,8 +53,22 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     {
         try
         {
+            if (ShouldRestartForAuthReload())
+                RestartForAuthReload("Codex credentials changed on disk or expired; restarting app-server to reload token.");
+
             await EnsureStartedAsync(cancellationToken);
-            JsonElement rateResult = await RequestAsync("account/rateLimits/read", null, cancellationToken);
+
+            JsonElement rateResult;
+            try
+            {
+                rateResult = await RequestAsync("account/rateLimits/read", null, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && (IsAuthError(ex.Message) || IsAuthError(_lastError)))
+            {
+                RestartForAuthReload("Codex rate-limit query failed with 401/token error; restarting app-server and retrying once.");
+                await EnsureStartedAsync(cancellationToken);
+                rateResult = await RequestAsync("account/rateLimits/read", null, cancellationToken);
+            }
 
             JsonElement? usageResult = null;
             bool usageFailed = false;
@@ -127,6 +143,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             {
                 _consecutiveFailures = 0;
                 _nextStartAttempt = DateTimeOffset.MinValue;
+                _authFileWriteTimeUtc = GetAuthFileWriteTimeUtc();
+                _authReloadRequired = false;
             }
             AppLog.Info("Codex app-server initialized.");
         }
@@ -287,6 +305,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
                 if (string.IsNullOrWhiteSpace(line))
                     continue;
                 _lastError = line.Trim();
+                if (IsAuthError(_lastError))
+                    _authReloadRequired = true;
                 AppLog.Warning($"Codex app-server stderr: {_lastError}");
             }
         }
@@ -489,6 +509,83 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             delay = _nextStartAttempt - DateTimeOffset.UtcNow;
         if (delay > TimeSpan.Zero)
             await Task.Delay(delay, cancellationToken);
+    }
+
+    private bool ShouldRestartForAuthReload()
+    {
+        if (GetRunningProcess() is null)
+            return false;
+        if (_authReloadRequired)
+            return true;
+        DateTime currentWrite = GetAuthFileWriteTimeUtc();
+        lock (_processLock)
+        {
+            return currentWrite != DateTime.MinValue
+                   && _authFileWriteTimeUtc != DateTime.MinValue
+                   && currentWrite != _authFileWriteTimeUtc;
+        }
+    }
+
+    private void RestartForAuthReload(string reason)
+    {
+        AppLog.Info(reason);
+        Process? process;
+        lock (_processLock)
+        {
+            process = _process;
+            _process = null;
+            _outputTask = null;
+            _errorTask = null;
+            _consecutiveFailures = 0;
+            _nextStartAttempt = DateTimeOffset.MinValue;
+            _authReloadRequired = false;
+            _lastError = null;
+        }
+        if (process is null)
+            return;
+
+        process.Exited -= ProcessExited;
+        FailPending(new InvalidOperationException("Restarting Codex app-server to reload credentials."));
+        try
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+        catch { }
+        finally
+        {
+            process.Dispose();
+        }
+    }
+
+    private static DateTime GetAuthFileWriteTimeUtc()
+    {
+        try
+        {
+            string codexHome = Environment.GetEnvironmentVariable("CODEX_HOME")
+                ?? Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    ".codex");
+            string authPath = Path.Combine(codexHome, "auth.json");
+            return File.Exists(authPath) ? File.GetLastWriteTimeUtc(authPath) : DateTime.MinValue;
+        }
+        catch
+        {
+            return DateTime.MinValue;
+        }
+    }
+
+    private static bool IsAuthError(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return false;
+        string lower = message.ToLowerInvariant();
+        return lower.Contains("401")
+               || lower.Contains("unauthorized")
+               || lower.Contains("token_expired")
+               || lower.Contains("token_revoked")
+               || lower.Contains("invalidated oauth token")
+               || lower.Contains("authentication token");
     }
 
     private void StopProcess()
