@@ -10,13 +10,16 @@ public sealed record AccountSwitchResult(
     string Message,
     bool DesktopAppRunning,
     bool NeedsCliUpdate = false,
-    string? SignedInEmail = null);
+    string? SignedInEmail = null,
+    string? AuthUrl = null);
 
 internal sealed class AntigravityAccountSwitcher
 {
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
     private static readonly Regex EmailRegex = new(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", RegexOptions.Compiled);
-    private static readonly Regex UrlRegex = new(@"https://[^\s""'<>]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    // Require trailing whitespace so URLs split across ReadAsync chunks are never captured prematurely.
+    private static readonly Regex CompleteUrlRegex = new(@"https://[^\s""'<>]+(?=\s)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex FallbackUrlRegex = new(@"https://[^\s""'<>]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private readonly string _executable;
 
@@ -111,32 +114,41 @@ internal sealed class AntigravityAccountSwitcher
 
         var outputBuilder = new StringBuilder();
         bool browserOpened = false;
+        string? capturedAuthUrl = null;
         object sync = new();
 
-        void InspectBufferedText(string text)
+        void OpenAuthUrlOnce(string url)
         {
-            if (string.IsNullOrEmpty(text)) return;
-            string? urlToOpen = null;
+            string trimmed = url.TrimEnd('.', ',', ')', ']');
+            bool shouldOpen = false;
             lock (sync)
             {
-                if (!browserOpened)
+                if (!browserOpened && !string.IsNullOrWhiteSpace(trimmed))
                 {
-                    Match urlMatch = UrlRegex.Match(text);
-                    if (urlMatch.Success)
-                    {
-                        urlToOpen = urlMatch.Value.TrimEnd('.', ',', ')', ']');
-                        browserOpened = true;
-                    }
+                    browserOpened = true;
+                    capturedAuthUrl = trimmed;
+                    shouldOpen = true;
                 }
             }
-
-            if (urlToOpen is not null)
+            if (shouldOpen)
             {
                 AppLog.Info($"Opening Antigravity OAuth URL in Chrome profile '{target.ChromeProfileDir}'.");
-                onAuthUrl?.Invoke(urlToOpen);
-                ChromeProfileDetector.OpenUrlInProfile(urlToOpen, target.ChromeProfileDir);
+                onAuthUrl?.Invoke(trimmed);
+                ChromeProfileDetector.OpenUrlInProfile(trimmed, target.ChromeProfileDir);
                 onStatus?.Invoke("已在绑定 Chrome 窗口打开登录页，请授权后粘贴授权码…");
             }
+        }
+
+        void InspectBufferedText(string text, bool isEof)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            lock (sync)
+            {
+                if (browserOpened) return;
+            }
+            Match urlMatch = isEof ? FallbackUrlRegex.Match(text) : CompleteUrlRegex.Match(text);
+            if (urlMatch.Success)
+                OpenAuthUrlOnce(urlMatch.Value);
         }
 
         async Task ReadStreamChunkedAsync(StreamReader reader, CancellationToken ct)
@@ -155,7 +167,10 @@ internal sealed class AntigravityAccountSwitcher
                     break;
                 }
                 if (read <= 0)
+                {
+                    InspectBufferedText(streamAccum.ToString(), isEof: true);
                     break;
+                }
 
                 string chunk = new(buffer, 0, read);
                 lock (sync)
@@ -168,9 +183,8 @@ internal sealed class AntigravityAccountSwitcher
                 if (streamAccum.Length > 8_192)
                     streamAccum.Remove(0, streamAccum.Length - 4_096);
 
-                // Inspect full accumulated text so URLs split across chunks are caught cleanly,
-                // and un-terminated prompts (no trailing '\n') never block.
-                InspectBufferedText(streamAccum.ToString());
+                // Only fire once trailing whitespace confirms the full URL has arrived.
+                InspectBufferedText(streamAccum.ToString(), isEof: false);
             }
         }
 
@@ -253,19 +267,36 @@ internal sealed class AntigravityAccountSwitcher
             string msg = desktopRunning
                 ? $"已切换到 {shownName}。检测到 Antigravity 桌面版正在运行，如需同步请手头任务结束后重启桌面版。"
                 : $"已成功切换到 {shownName}，正在刷新最新额度。";
-            return new AccountSwitchResult(true, msg, desktopRunning, SignedInEmail: signedInEmail);
+            return new AccountSwitchResult(true, msg, desktopRunning, SignedInEmail: signedInEmail, AuthUrl: capturedAuthUrl);
         }
 
-        string errDetail;
+        string rawOutput;
         lock (sync)
         {
-            errDetail = outputBuilder.ToString().Trim();
+            rawOutput = outputBuilder.ToString();
         }
-        if (errDetail.Length > 200) errDetail = errDetail[..200] + "…";
-        return new AccountSwitchResult(
-            false,
-            string.IsNullOrWhiteSpace(errDetail) ? $"切换失败（退出码 {process.ExitCode}）。" : errDetail,
-            desktopRunning);
+        string errSummary = ExtractErrorSummary(rawOutput, process.ExitCode);
+        return new AccountSwitchResult(false, errSummary, desktopRunning, AuthUrl: capturedAuthUrl);
+    }
+
+    private static string ExtractErrorSummary(string rawOutput, int exitCode)
+    {
+        var meaningful = rawOutput
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim())
+            .Where(line => line.Length > 0)
+            .Where(line => !line.StartsWith("Open this URL", StringComparison.OrdinalIgnoreCase))
+            .Where(line => !line.StartsWith("https://accounts.google.com/", StringComparison.OrdinalIgnoreCase))
+            .Where(line => !line.Contains("paste the authorization code", StringComparison.OrdinalIgnoreCase))
+            .Where(line => !line.StartsWith("Enter authorization code", StringComparison.OrdinalIgnoreCase))
+            .Where(line => !line.StartsWith("Authorization code:", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (meaningful.Count == 0)
+            return $"登录未完成或授权已取消/过期（退出码 {exitCode}）。";
+
+        string joined = string.Join(Environment.NewLine, meaningful.TakeLast(3));
+        return joined.Length > 300 ? joined[^300..] : joined;
     }
 
     private static async Task<(int ExitCode, string Output)> RunSimpleAsync(
@@ -315,7 +346,6 @@ internal sealed class AntigravityAccountSwitcher
             StandardErrorEncoding = Utf8NoBom
         };
         psi.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
-        psi.Environment["AGY_CLI_NONINTERACTIVE_HEADLESS"] = "true";
         psi.Environment["NO_COLOR"] = "1";
         psi.Environment["TERM"] = "dumb";
 

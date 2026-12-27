@@ -56,8 +56,8 @@
 
 Grab the latest release from [GitHub Releases](https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor/releases/latest):
 
-- **`AIUsageMonitor-v2.1.1-win-x64.zip`**: Self-contained single-file package (no .NET runtime required).
-- **`AIUsageMonitor-v2.1.1-win-x64-portable.exe`**: Lightweight ~690 KB single-file executable (requires .NET 8 Desktop Runtime).
+- **`AIUsageMonitor-v2.1.2-win-x64.zip`**: Self-contained single-file package (no .NET runtime required).
+- **`AIUsageMonitor-v2.1.2-win-x64-portable.exe`**: Lightweight ~690 KB single-file executable (requires .NET 8 Desktop Runtime).
 
 Or build from source on Windows 10/11 with [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0):
 

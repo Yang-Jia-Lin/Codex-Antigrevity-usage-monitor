@@ -94,8 +94,8 @@
 
 前往 [GitHub Releases](https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor/releases/latest) 下载：
 
-- **`AIUsageMonitor-v2.1.1-win-x64.zip`**：独立完整版（自带 .NET 8 运行时，解压双击 `AIUsageMonitor.exe` 即可运行）。
-- **`AIUsageMonitor-v2.1.1-win-x64-portable.exe`**：极简轻量版（~690 KB，适用于已安装 .NET 8 Desktop Runtime 的电脑）。
+- **`AIUsageMonitor-v2.1.2-win-x64.zip`**：独立完整版（自带 .NET 8 运行时，解压双击 `AIUsageMonitor.exe` 即可运行）。
+- **`AIUsageMonitor-v2.1.2-win-x64-portable.exe`**：极简轻量版（~690 KB，适用于已安装 .NET 8 Desktop Runtime 的电脑）。
 
 ### 方式二：从源码构建
 

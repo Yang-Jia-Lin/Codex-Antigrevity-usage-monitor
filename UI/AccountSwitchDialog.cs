@@ -22,6 +22,7 @@ internal sealed class AccountSwitchDialog : Form
     private readonly Label _titleLabel;
     private readonly Label _subtitleLabel;
     private readonly Label _statusLabel;
+    private readonly TextBox _urlTextBox;
     private readonly SettingsButton _reopenButton;
     private readonly SettingsButton _copyLinkButton;
     private readonly Label _codePromptLabel;
@@ -67,7 +68,7 @@ internal sealed class AccountSwitchDialog : Form
         TopMost = true;
         BackColor = bg;
         ForeColor = fg;
-        ClientSize = new Size(548, 292);
+        ClientSize = new Size(560, 330);
 
         var card = new Panel
         {
@@ -115,8 +116,25 @@ internal sealed class AccountSwitchDialog : Form
             ForeColor = SettingsPaint.Blend(_accent, fg, 0.25f),
             BackColor = surface,
             Location = new Point(16, 78),
-            Size = new Size(card.Width - 32, 24),
+            Size = new Size(card.Width - 32, 22),
             AutoEllipsis = true
+        };
+
+        _urlTextBox = new TextBox
+        {
+            ReadOnly = true,
+            BackColor = editor,
+            ForeColor = _mutedFg,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font(Font.FontFamily, 8.5f),
+            Location = new Point(16, 106),
+            Size = new Size(card.Width - 32, 23),
+            Text = _zh ? "等待生成登录链接…" : "Waiting for sign-in URL…"
+        };
+        _urlTextBox.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_authUrl))
+                _urlTextBox.SelectAll();
         };
 
         _reopenButton = new SettingsButton
@@ -126,7 +144,7 @@ internal sealed class AccountSwitchDialog : Form
             ForeColor = fg,
             Accent = _accent,
             Enabled = false,
-            Location = new Point(16, 108),
+            Location = new Point(16, 138),
             Size = new Size(164, 32),
             Padding = new Padding(8, 2, 8, 2)
         };
@@ -138,12 +156,12 @@ internal sealed class AccountSwitchDialog : Form
 
         _copyLinkButton = new SettingsButton
         {
-            Text = _zh ? "复制登录链接" : "Copy sign-in URL",
+            Text = _zh ? "复制完整链接" : "Copy full URL",
             BackColor = editor,
             ForeColor = fg,
             Accent = _accent,
             Enabled = false,
-            Location = new Point(190, 108),
+            Location = new Point(190, 138),
             Size = new Size(138, 32),
             Padding = new Padding(8, 2, 8, 2)
         };
@@ -154,7 +172,7 @@ internal sealed class AccountSwitchDialog : Form
                 try
                 {
                     Clipboard.SetText(_authUrl);
-                    _statusLabel.Text = _zh ? "登录链接已复制到剪贴板。" : "Sign-in URL copied to clipboard.";
+                    _statusLabel.Text = _zh ? "已复制完整登录链接到剪贴板（可粘贴到任意浏览器打开）。" : "Full sign-in URL copied to clipboard.";
                 }
                 catch { }
             }
@@ -166,7 +184,7 @@ internal sealed class AccountSwitchDialog : Form
             ForeColor = _mutedFg,
             BackColor = surface,
             Font = new Font(Font.FontFamily, 8.75f),
-            Location = new Point(16, 148),
+            Location = new Point(16, 182),
             AutoSize = true
         };
 
@@ -175,12 +193,12 @@ internal sealed class AccountSwitchDialog : Form
             BackColor = editor,
             ForeColor = fg,
             BorderStyle = BorderStyle.FixedSingle,
-            Location = new Point(16, 170),
+            Location = new Point(16, 206),
             Size = new Size(card.Width - 32, 26),
             Enabled = true
         };
 
-        card.Controls.AddRange([_titleLabel, _subtitleLabel, divider, _statusLabel, _reopenButton, _copyLinkButton, _codePromptLabel, _codeTextBox]);
+        card.Controls.AddRange([_titleLabel, _subtitleLabel, divider, _statusLabel, _urlTextBox, _reopenButton, _copyLinkButton, _codePromptLabel, _codeTextBox]);
 
         _cancelButton = new SettingsButton
         {
@@ -245,6 +263,8 @@ internal sealed class AccountSwitchDialog : Form
         {
             if (IsDisposed) return;
             _authUrl = url;
+            _urlTextBox.Text = url;
+            _urlTextBox.ForeColor = ForeColor;
             _reopenButton.Enabled = true;
             _copyLinkButton.Enabled = true;
             _codeTextBox.Focus();
