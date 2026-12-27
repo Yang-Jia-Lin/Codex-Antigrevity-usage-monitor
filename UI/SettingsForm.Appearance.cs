@@ -235,7 +235,16 @@ public sealed partial class SettingsForm
         if (_appliedWindowTheme != themeKey)
         {
             SuspendLayout();
-            try { BackColor = background; Apply(this); _appliedWindowTheme = themeKey; }
+            try
+            {
+                BackColor = background;
+                _currentAccent = accent;
+                _currentEditorBg = editor;
+                _currentForeground = foreground;
+                Apply(this);
+                RefreshAccountStatusVisuals();
+                _appliedWindowTheme = themeKey;
+            }
             finally { ResumeLayout(performLayout: true); }
         }
         if (IsHandleCreated)
@@ -309,8 +318,34 @@ public sealed partial class SettingsForm
 
     private sealed class AppearanceTabs : TabControl
     {
-        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Invalidate(); }
+        private int _hoverIndex = -1;
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int next = -1;
+            for (int i = 0; i < TabCount; i++)
+            {
+                if (GetTabRect(i).Contains(e.Location))
+                {
+                    next = i;
+                    break;
+                }
+            }
+            if (next != _hoverIndex)
+            {
+                _hoverIndex = next;
+                Invalidate();
+            }
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hoverIndex != -1)
+            {
+                _hoverIndex = -1;
+                Invalidate();
+            }
+        }
         public AppearanceTabs() => SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
 
         protected override void OnPaint(PaintEventArgs e)

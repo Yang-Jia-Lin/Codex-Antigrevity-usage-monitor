@@ -22,7 +22,16 @@ public sealed partial class SettingsForm : Form
     private readonly List<SettingsRow> _responsiveRows = [];
     private readonly List<GroupBox> _responsiveSections = [];
     private readonly List<Control> _tabContents = [];
+    private readonly Dictionary<TabPage, List<SettingsRow>> _tabRows = [];
+    private readonly Dictionary<TabPage, List<GroupBox>> _tabSections = [];
+    private readonly Dictionary<TabPage, (int Width, int Zoom)> _tabLayoutCache = [];
     private readonly List<(DisplayItemId Item, Control Row)> _metricColorRows = [];
+    private TabPage? _buildingTab;
+    private string? _activeAntigravityEmail;
+    private bool _checkingAntigravityStatus;
+    private Color _currentAccent = Color.FromArgb(56, 189, 248);
+    private Color _currentEditorBg = Color.FromArgb(40, 44, 52);
+    private Color _currentForeground = Color.White;
 
     private AppLanguage _displayLanguage;
     private bool _updatingLanguage;
@@ -42,15 +51,11 @@ public sealed partial class SettingsForm : Form
     private readonly TextBox _codexPath = new() { Width = 360 };
     private readonly TextBox _agyPath = new() { Width = 360 };
 
-    // Display tab controls
-    private readonly SettingsToggle _enableCodex = new() { AutoSize = true };
-    private readonly SettingsToggle _showActivityPanel = new() { AutoSize = true };
-    private readonly SettingsToggle _enableAntigravity = new() { AutoSize = true };
-    private readonly SettingsToggle _showAgyGemini = new() { AutoSize = true };
-    private readonly SettingsToggle _showAgyClaude = new() { AutoSize = true };
-    private readonly SettingsToggle _enableAgyAccount2 = new() { AutoSize = true };
-    private readonly SettingsToggle _showAgy2Gemini = new() { AutoSize = true };
-    private readonly SettingsToggle _showAgy2Claude = new() { AutoSize = true };
+    // Accounts tab controls
+    private readonly Label _agyActiveStatusLabel = new() { AutoSize = true };
+    private readonly SettingsButton _refreshAgyStatusBtn = new() { AutoSize = true };
+    private readonly Label _agy1StatusBadge = new() { AutoSize = true };
+    private readonly Label _agy2StatusBadge = new() { AutoSize = true };
     private readonly TextBox _agy1Label = new() { Width = 140 };
     private readonly TextBox _agy1Email = new() { Width = 220 };
     private readonly SettingsComboBox _agy1ChromeProfile = NewCombo(230);
@@ -61,6 +66,16 @@ public sealed partial class SettingsForm : Form
     private readonly SettingsButton _agy2SwitchBtn = new() { AutoSize = true };
     private readonly SettingsButton _detectChromeBtn = new() { AutoSize = true };
     private IReadOnlyList<ChromeProfileInfo> _chromeProfiles = [];
+
+    // Display tab controls
+    private readonly SettingsToggle _enableCodex = new() { AutoSize = true };
+    private readonly SettingsToggle _showActivityPanel = new() { AutoSize = true };
+    private readonly SettingsToggle _enableAntigravity = new() { AutoSize = true };
+    private readonly SettingsToggle _showAgyGemini = new() { AutoSize = true };
+    private readonly SettingsToggle _showAgyClaude = new() { AutoSize = true };
+    private readonly SettingsToggle _enableAgyAccount2 = new() { AutoSize = true };
+    private readonly SettingsToggle _showAgy2Gemini = new() { AutoSize = true };
+    private readonly SettingsToggle _showAgy2Claude = new() { AutoSize = true };
     private readonly SettingsToggle _enableClaudeCode = new() { AutoSize = true };
     private readonly SettingsToggle _enableSystemMetrics = new() { AutoSize = true };
     private readonly SettingsComboBox _layoutMode = NewCombo(230);
@@ -102,6 +117,7 @@ public sealed partial class SettingsForm : Form
     private readonly System.Windows.Forms.Timer _appearanceTimer = new() { Interval = 1000 };
     private readonly TabControl _tabs = new AppearanceTabs() { Dock = DockStyle.Fill, Padding = new Point(14, 5) };
     private TabPage _generalTab = null!;
+    private TabPage _accountsTab = null!;
     private TabPage _displayTab = null!;
     private TabPage _appearanceTab = null!;
     private TabPage _aboutTab = null!;
@@ -114,6 +130,7 @@ public sealed partial class SettingsForm : Form
     public event Action<AppSettings>? PreviewChanged;
     public event EventHandler? DiagnosticsRequested;
     public event Action<int>? SwitchAntigravityAccountRequested;
+    public event EventHandler? RefreshAntigravityStatusRequested;
 
     public SettingsForm(AppSettings settings)
     {
@@ -124,7 +141,7 @@ public sealed partial class SettingsForm : Form
         _windowIcon = TrayIconFactory.LoadAppIcon(32);
         Icon = _windowIcon;
         Text = L("AI Usage Monitor 设置", "AI Usage Monitor Settings");
-        Font = new Font("Segoe UI", 10f);
+        Font = new Font(UiFontFamilyName(), 10f);
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
@@ -137,10 +154,11 @@ public sealed partial class SettingsForm : Form
         ClientSize = new Size(initW, initH);
 
         _generalTab = CreateTab();
+        _accountsTab = CreateTab();
         _displayTab = CreateTab();
         _appearanceTab = CreateTab();
         _aboutTab = CreateTab();
-        _tabs.TabPages.AddRange([_generalTab, _displayTab, _appearanceTab, _aboutTab]);
+        _tabs.TabPages.AddRange([_generalTab, _accountsTab, _displayTab, _appearanceTab, _aboutTab]);
 
         var mainLayout = new TableLayoutPanel
         {
@@ -156,14 +174,22 @@ public sealed partial class SettingsForm : Form
         Controls.Add(mainLayout);
 
         FlowLayoutPanel generalContent = CreateTabContent(_generalTab);
+        FlowLayoutPanel accountsContent = CreateTabContent(_accountsTab);
         FlowLayoutPanel displayContent = CreateTabContent(_displayTab);
         FlowLayoutPanel appearanceContent = CreateTabContent(_appearanceTab);
         FlowLayoutPanel aboutContent = CreateTabContent(_aboutTab);
 
+        _buildingTab = _generalTab;
         BuildGeneralTab(generalContent);
+        _buildingTab = _accountsTab;
+        BuildAccountsTab(accountsContent);
+        _buildingTab = _displayTab;
         BuildDisplayTab(displayContent);
+        _buildingTab = _appearanceTab;
         BuildAppearanceTab(appearanceContent);
+        _buildingTab = _aboutTab;
         BuildAboutTab(aboutContent);
+        _buildingTab = null;
 
         var bottomBar = new TableLayoutPanel
         {
@@ -220,7 +246,7 @@ public sealed partial class SettingsForm : Form
         _lastSystemVariant = AppearanceTheme.SystemVariant();
         _appearanceTimer.Tick += (_, _) => RefreshSystemThemeIfChanged();
         _appearanceTimer.Start();
-        Shown += (_, _) => { ApplyUiZoom(_uiZoomPercent); RefreshAppearance(); };
+        Shown += (_, _) => { ApplyWindowTheme(); RefreshAllPreviews(); };
         Resize += (_, _) => ResizeAllTabs(refreshPreview: false);
         ResizeEnd += (_, _) =>
         {
@@ -274,11 +300,63 @@ public sealed partial class SettingsForm : Form
         notifRows.Controls.Add(MakeRow("QuietHours", _quietHours));
         notifRows.Controls.Add(MakeRow("QuietHoursStart", _quietHoursStart));
         notifRows.Controls.Add(MakeRow("QuietHoursEnd", _quietHoursEnd));
+    }
 
-        // Section 3: CLI 路径
+    private void BuildAccountsTab(FlowLayoutPanel content)
+    {
+        // Section 1: 当前 Antigravity 登录状态
+        FlowLayoutPanel statusRows = CreateSection(content, "AgyStatusSection");
+        _agyActiveStatusLabel.Margin = new Padding(0, 0, 0, 6);
+        _agyActiveStatusLabel.Font = new Font(Font, FontStyle.Bold);
+        SetLocalizationKey(_refreshAgyStatusBtn, "RefreshStatusAction");
+        SetLocalizationKey(_detectChromeBtn, "DetectChromeAction");
+
+        var statusBtnStrip = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        _refreshAgyStatusBtn.Margin = new Padding(0, 0, 8, 0);
+        _detectChromeBtn.Margin = Padding.Empty;
+        statusBtnStrip.Controls.AddRange([_refreshAgyStatusBtn, _detectChromeBtn]);
+
+        statusRows.Controls.Add(MakeRowControl(_agyActiveStatusLabel, statusBtnStrip));
+
+        // Section 2: 账号 1 独立卡片
+        FlowLayoutPanel acct1Rows = CreateSection(content, "AgyAccount1Section");
+        PopulateChromeProfileCombos();
+        AutoFillChromeProfilesIfBlank();
+        _agy1StatusBadge.Font = new Font(Font, FontStyle.Bold);
+        _agy1SwitchBtn.Padding = new Padding(14, 6, 14, 6);
+        _agy2SwitchBtn.Padding = new Padding(14, 6, 14, 6);
+        _refreshAgyStatusBtn.Padding = new Padding(12, 6, 12, 6);
+        _detectChromeBtn.Padding = new Padding(12, 6, 12, 6);
+        SetLocalizationKey(_agy1SwitchBtn, "SwitchToAccountAction");
+        acct1Rows.Controls.Add(MakeRow("AccountStatusRow", _agy1StatusBadge));
+        acct1Rows.Controls.Add(MakeRow("AccountLabelRow", _agy1Label));
+        acct1Rows.Controls.Add(MakeRow("AccountEmailRow", _agy1Email));
+        acct1Rows.Controls.Add(MakeRow("AccountChromeRow", _agy1ChromeProfile));
+        acct1Rows.Controls.Add(MakeRow("AccountActionRow", _agy1SwitchBtn));
+
+        // Section 3: 账号 2 独立卡片
+        FlowLayoutPanel acct2Rows = CreateSection(content, "AgyAccount2Section");
+        _agy2StatusBadge.Font = new Font(Font, FontStyle.Bold);
+        SetLocalizationKey(_agy2SwitchBtn, "SwitchToAccountAction");
+        acct2Rows.Controls.Add(MakeRow("AccountStatusRow", _agy2StatusBadge));
+        acct2Rows.Controls.Add(MakeRow("AccountLabelRow", _agy2Label));
+        acct2Rows.Controls.Add(MakeRow("AccountEmailRow", _agy2Email));
+        acct2Rows.Controls.Add(MakeRow("AccountChromeRow", _agy2ChromeProfile));
+        acct2Rows.Controls.Add(MakeRow("AccountActionRow", _agy2SwitchBtn));
+
+        // Section 4: CLI 路径（从「常规」整合至此）
         FlowLayoutPanel cliRows = CreateSection(content, "CliPathsSection");
         cliRows.Controls.Add(MakeRow("CodexExecutable", _codexPath));
         cliRows.Controls.Add(MakeRow("AgyExecutable", _agyPath));
+
+        RefreshAccountStatusVisuals();
     }
 
     private void BuildDisplayTab(FlowLayoutPanel content)
@@ -311,24 +389,6 @@ public sealed partial class SettingsForm : Form
         sourceRows.Controls.Add(MakeRow("SourceAgy2Claude", _showAgy2Claude, indent: 20));
         sourceRows.Controls.Add(MakeRow("SourceClaudeCode", _enableClaudeCode));
         sourceRows.Controls.Add(MakeRow("SourceSystem", _enableSystemMetrics));
-
-        // Section 1.5: Antigravity 双账号与定向 Chrome 切号
-        FlowLayoutPanel agyAccountsRows = CreateSection(content, "AgyAccountsSection");
-        SetLocalizationKey(_detectChromeBtn, "DetectChromeAction");
-        SetLocalizationKey(_agy1SwitchBtn, "SwitchNowAction");
-        SetLocalizationKey(_agy2SwitchBtn, "SwitchNowAction");
-        PopulateChromeProfileCombos();
-        AutoFillChromeProfilesIfBlank();
-
-        agyAccountsRows.Controls.Add(MakeRow("DetectChromeRow", _detectChromeBtn));
-        agyAccountsRows.Controls.Add(MakeRow("Agy1LabelRow", _agy1Label, indent: 8));
-        agyAccountsRows.Controls.Add(MakeRow("Agy1EmailRow", _agy1Email, indent: 8));
-        agyAccountsRows.Controls.Add(MakeRow("Agy1ChromeRow", _agy1ChromeProfile, indent: 8));
-        agyAccountsRows.Controls.Add(MakeRow("Agy1SwitchRow", _agy1SwitchBtn, indent: 8));
-        agyAccountsRows.Controls.Add(MakeRow("Agy2LabelRow", _agy2Label, indent: 8));
-        agyAccountsRows.Controls.Add(MakeRow("Agy2EmailRow", _agy2Email, indent: 8));
-        agyAccountsRows.Controls.Add(MakeRow("Agy2ChromeRow", _agy2ChromeProfile, indent: 8));
-        agyAccountsRows.Controls.Add(MakeRow("Agy2SwitchRow", _agy2SwitchBtn, indent: 8));
 
         // Section 2: 布局与展示
         FlowLayoutPanel layoutRows = CreateSection(content, "LayoutOptionsSection");
@@ -468,11 +528,12 @@ public sealed partial class SettingsForm : Form
         _showAgy2Gemini.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.AntigravityAccount2.ShowGemini = _showAgy2Gemini.Checked);
         _showAgy2Claude.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.AntigravityAccount2.ShowClaude = _showAgy2Claude.Checked);
         _agy1Label.TextChanged += (_, _) => { if (!_loadingControls) { _draft.AntigravityAccount1.Label = _agy1Label.Text.Trim(); RefreshOrderList(); RaisePreview(); } };
-        _agy1Email.TextChanged += (_, _) => { if (!_loadingControls) _draft.AntigravityAccount1.Email = _agy1Email.Text.Trim(); };
+        _agy1Email.TextChanged += (_, _) => { if (!_loadingControls) { _draft.AntigravityAccount1.Email = _agy1Email.Text.Trim(); RefreshAccountStatusVisuals(); } };
         _agy2Label.TextChanged += (_, _) => { if (!_loadingControls) { _draft.AntigravityAccount2.Label = _agy2Label.Text.Trim(); RefreshOrderList(); RaisePreview(); } };
-        _agy2Email.TextChanged += (_, _) => { if (!_loadingControls) _draft.AntigravityAccount2.Email = _agy2Email.Text.Trim(); };
+        _agy2Email.TextChanged += (_, _) => { if (!_loadingControls) { _draft.AntigravityAccount2.Email = _agy2Email.Text.Trim(); RefreshAccountStatusVisuals(); } };
         _agy1ChromeProfile.SelectedIndexChanged += (_, _) => OnChromeProfileComboChanged(_agy1ChromeProfile, _draft.AntigravityAccount1, _agy1Label, _agy1Email);
         _agy2ChromeProfile.SelectedIndexChanged += (_, _) => OnChromeProfileComboChanged(_agy2ChromeProfile, _draft.AntigravityAccount2, _agy2Label, _agy2Email);
+        _refreshAgyStatusBtn.Click += (_, _) => RefreshAntigravityStatusRequested?.Invoke(this, EventArgs.Empty);
         _detectChromeBtn.Click += (_, _) =>
         {
             PopulateChromeProfileCombos();
@@ -794,6 +855,7 @@ public sealed partial class SettingsForm : Form
         {
             Text = L("AI Usage Monitor 设置", "AI Usage Monitor Settings");
             _generalTab.Text = T("GeneralTab");
+            _accountsTab.Text = L("账号", "Accounts");
             _displayTab.Text = L("显示", "Display");
             _appearanceTab.Text = T("AppearanceTab");
             _aboutTab.Text = T("AboutTab");
@@ -809,9 +871,12 @@ public sealed partial class SettingsForm : Form
 
             foreach (Action update in _colorButtonUpdates) update();
             UpdateAboutText();
+            RefreshAccountStatusVisuals();
             RefreshOrderList();
             foreach (var card in _modeCards) card.Invalidate();
             _tabs.Invalidate();
+            _tabLayoutCache.Clear();
+            ResizeAllTabs(refreshPreview: true, force: true);
         }
         finally
         {
@@ -846,6 +911,93 @@ public sealed partial class SettingsForm : Form
         _appearancePreview.SystemUsage = systemUsage;
         if (Visible) RefreshAllPreviews();
     }
+
+    public void UpdateActiveAntigravityEmail(string? email, bool checking = false)
+    {
+        if (IsDisposed) return;
+        void Apply()
+        {
+            _activeAntigravityEmail = string.IsNullOrWhiteSpace(email) ? null : email.Trim();
+            _checkingAntigravityStatus = checking;
+            _refreshAgyStatusBtn.Enabled = !checking;
+            RefreshAccountStatusVisuals();
+        }
+        if (IsHandleCreated && InvokeRequired)
+        {
+            try { BeginInvoke(Apply); } catch { }
+            return;
+        }
+        Apply();
+    }
+
+    internal string GetChromeProfileFriendlyLabel(string profileDir)
+    {
+        if (string.IsNullOrWhiteSpace(profileDir))
+            return L("默认浏览器", "Default browser");
+        ChromeProfileInfo? match = _chromeProfiles.FirstOrDefault(p =>
+            string.Equals(p.Directory, profileDir, StringComparison.OrdinalIgnoreCase));
+        return match?.FriendlyLabel ?? profileDir;
+    }
+
+    private void RefreshAccountStatusVisuals()
+    {
+        Color activeGreen = Color.FromArgb(74, 222, 128);
+        Color muted = SettingsPaint.Blend(BackColor, ForeColor, 0.58f);
+        Color accentText = (0.299 * _currentAccent.R + 0.587 * _currentAccent.G + 0.114 * _currentAccent.B) >= 150
+            ? Color.FromArgb(18, 22, 28)
+            : Color.White;
+
+        if (_checkingAntigravityStatus)
+        {
+            _agyActiveStatusLabel.Text = L("○ 正在检测当前登录状态…", "○ Checking sign-in status…");
+            _agyActiveStatusLabel.ForeColor = muted;
+        }
+        else if (!string.IsNullOrWhiteSpace(_activeAntigravityEmail))
+        {
+            _agyActiveStatusLabel.Text = L($"● 当前活跃：{_activeAntigravityEmail}", $"● Active: {_activeAntigravityEmail}");
+            _agyActiveStatusLabel.ForeColor = activeGreen;
+        }
+        else
+        {
+            _agyActiveStatusLabel.Text = L("○ 未检测到登录邮箱", "○ Not signed in");
+            _agyActiveStatusLabel.ForeColor = muted;
+        }
+
+        void ApplySlot(Label badge, SettingsButton switchBtn, string slotEmail)
+        {
+            bool isActive = !string.IsNullOrWhiteSpace(_activeAntigravityEmail)
+                && !string.IsNullOrWhiteSpace(slotEmail)
+                && string.Equals(_activeAntigravityEmail.Trim(), slotEmail.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            if (isActive)
+            {
+                badge.Text = L("● 当前活跃", "● Active");
+                badge.ForeColor = activeGreen;
+                switchBtn.Text = L("当前已登录（重新授权）", "Signed in (Re-auth)");
+                switchBtn.BackColor = _currentEditorBg;
+                switchBtn.ForeColor = _currentForeground;
+                switchBtn.Accent = _currentAccent;
+            }
+            else
+            {
+                badge.Text = L("○ 备用（缓存推演）", "○ Standby (cached)");
+                badge.ForeColor = muted;
+                switchBtn.Text = L("切换到此账号", "Switch to account");
+                switchBtn.BackColor = _currentAccent;
+                switchBtn.ForeColor = accentText;
+                switchBtn.Accent = _currentForeground;
+            }
+            switchBtn.Invalidate();
+        }
+
+        ApplySlot(_agy1StatusBadge, _agy1SwitchBtn, _draft.AntigravityAccount1.Email);
+        ApplySlot(_agy2StatusBadge, _agy2SwitchBtn, _draft.AntigravityAccount2.Email);
+    }
+
+    private string UiFontFamilyName() =>
+        _displayLanguage is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional
+            ? "Microsoft YaHei UI"
+            : "Segoe UI";
 
     internal void PrepareForFirstShow() { }
 
@@ -916,11 +1068,14 @@ public sealed partial class SettingsForm : Form
         SuspendLayout();
         try
         {
-            var uiFont = new Font("Segoe UI", Math.Max(7.5f, 10f * z));
+            var uiFont = new Font(UiFontFamilyName(), Math.Max(7.5f, 10f * z));
             Font = uiFont;
             foreach (TabPage tab in _tabs.TabPages)
                 tab.Font = uiFont;
-            _aboutTitle.Font = new Font("Segoe UI", Math.Max(11f, 15f * z), FontStyle.Bold);
+            _aboutTitle.Font = new Font(UiFontFamilyName(), Math.Max(11f, 15f * z), FontStyle.Bold);
+            _agyActiveStatusLabel.Font = new Font(UiFontFamilyName(), Math.Max(8f, 10f * z), FontStyle.Bold);
+            _agy1StatusBadge.Font = new Font(UiFontFamilyName(), Math.Max(7.5f, 9.5f * z), FontStyle.Bold);
+            _agy2StatusBadge.Font = new Font(UiFontFamilyName(), Math.Max(7.5f, 9.5f * z), FontStyle.Bold);
             _tabs.ItemSize = new Size(Math.Max(34, (int)Math.Round(44 * z)), Math.Max(98, (int)Math.Round(126 * z)));
             int rowH = Math.Max(40, (int)Math.Round(52 * z));
             foreach (SettingsRow row in _responsiveRows)
@@ -952,7 +1107,8 @@ public sealed partial class SettingsForm : Form
             ResumeLayout(performLayout: true);
         }
 
-        ResizeAllTabs(refreshPreview: true);
+        _tabLayoutCache.Clear();
+        ResizeAllTabs(refreshPreview: true, force: true);
     }
 
     private TabPage CreateTab()
@@ -962,12 +1118,14 @@ public sealed partial class SettingsForm : Form
         scrollHost.ZoomWheelRequested += dir => StepUiZoom(dir * 10);
         tab.Controls.Add(scrollHost);
         tab.SizeChanged += (_, _) => ResizeAllTabs(refreshPreview: false);
+        _tabRows[tab] = [];
+        _tabSections[tab] = [];
         return tab;
     }
 
     private FlowLayoutPanel CreateTabContent(TabPage tab)
     {
-        var content = new FlowLayoutPanel
+        var content = new BufferedFlowLayoutPanel
         {
             Dock = DockStyle.Top,
             Padding = new Padding(16),
@@ -991,7 +1149,7 @@ public sealed partial class SettingsForm : Form
             Margin = new Padding(0, 0, 0, 12)
         };
         SetLocalizationKey(section, titleKey);
-        var rows = new FlowLayoutPanel
+        var rows = new BufferedFlowLayoutPanel
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -1002,14 +1160,21 @@ public sealed partial class SettingsForm : Form
         section.Controls.Add(rows);
         parent.Controls.Add(section);
         _responsiveSections.Add(section);
+        if (_buildingTab is not null && _tabSections.TryGetValue(_buildingTab, out var list))
+            list.Add(section);
         return rows;
     }
 
     private Control MakeRow(string labelKey, Control editor, int indent = 0)
     {
-        var row = new SettingsRow { Width = 580 };
         var label = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
         SetLocalizationKey(label, labelKey);
+        return MakeRowControl(label, editor, indent);
+    }
+
+    private Control MakeRowControl(Control label, Control editor, int indent = 0)
+    {
+        var row = new SettingsRow { Width = 580 };
         row.Controls.Add(label);
         row.Controls.Add(editor);
         editor.Margin = Padding.Empty;
@@ -1023,16 +1188,31 @@ public sealed partial class SettingsForm : Form
         label.SizeChanged += (_, _) => Arrange();
         Arrange();
         _responsiveRows.Add(row);
+        if (_buildingTab is not null && _tabRows.TryGetValue(_buildingTab, out var list))
+            list.Add(row);
         return row;
     }
 
-    private void ResizeAllTabs(bool refreshPreview = true)
+    private void ResizeAllTabs(bool refreshPreview = true, bool force = false)
     {
-        if (_resizingTabs || _tabs.SelectedTab is null) return;
-        int hostWidth = _tabs.SelectedTab.ClientSize.Width;
+        TabPage? activeTab = _tabs.SelectedTab;
+        if (_resizingTabs || activeTab is null) return;
+        int hostWidth = activeTab.ClientSize.Width;
         if (hostWidth < 180) return;
 
+        bool sizeUnchanged = !force
+            && _tabLayoutCache.TryGetValue(activeTab, out var cached)
+            && cached.Width == hostWidth
+            && cached.Zoom == _uiZoomPercent;
+        if (sizeUnchanged)
+        {
+            if (refreshPreview)
+                RefreshAllPreviews();
+            return;
+        }
+
         _resizingTabs = true;
+        activeTab.SuspendLayout();
         try
         {
             float z = _uiZoomPercent / 100f;
@@ -1040,57 +1220,71 @@ public sealed partial class SettingsForm : Form
             int available = Math.Min(maxCard, Math.Max(300, hostWidth - 52));
             int inner = Math.Max(260, available - 38);
 
-            foreach (SettingsRow row in _responsiveRows) row.Width = inner;
-            foreach (GroupBox section in _responsiveSections)
+            if (_tabRows.TryGetValue(activeTab, out var tabRows))
+                foreach (SettingsRow row in tabRows) row.Width = inner;
+            if (_tabSections.TryGetValue(activeTab, out var tabSections))
             {
-                section.MinimumSize = new Size(available, 0);
-                section.MaximumSize = new Size(available, 0);
-                section.Width = available;
-                if (section.Controls.Count > 0)
+                foreach (GroupBox section in tabSections)
                 {
-                    section.Controls[0].MaximumSize = new Size(inner, 0);
-                    section.Controls[0].Width = inner;
+                    section.MinimumSize = new Size(available, 0);
+                    section.MaximumSize = new Size(available, 0);
+                    section.Width = available;
+                    if (section.Controls.Count > 0)
+                    {
+                        section.Controls[0].MaximumSize = new Size(inner, 0);
+                        section.Controls[0].Width = inner;
+                    }
                 }
             }
-            if (_modesPanel is not null)
+
+            if (activeTab == _appearanceTab && _modesPanel is not null)
             {
                 _modesPanel.Width = inner;
                 foreach (Button card in _modeCards) card.Width = Math.Max(72, inner / 3 - card.Margin.Horizontal);
             }
-            if (_displayPreview is not null) _displayPreview.Width = inner;
-            if (_appearancePreview is not null) _appearancePreview.Width = inner;
-            if (_orderList is not null) _orderList.Width = inner;
-            _aboutDescription.MaximumSize = new Size(inner, 0);
-            int textBoxW = Math.Clamp(inner - 200, 140, 440);
-            _codexPath.Width = textBoxW;
-            _agyPath.Width = textBoxW;
-            int agyFieldW = Math.Clamp(inner - 190, 140, 290);
-            _agy1Label.Width = agyFieldW;
-            _agy1Email.Width = agyFieldW;
-            _agy2Label.Width = agyFieldW;
-            _agy2Email.Width = agyFieldW;
-            int agyComboW = Math.Clamp(inner - 190, 150, 290);
-            _agy1ChromeProfile.Width = agyComboW;
-            _agy2ChromeProfile.Width = agyComboW;
+            if (activeTab == _displayTab)
+            {
+                if (_displayPreview is not null) _displayPreview.Width = inner;
+                if (_orderList is not null) _orderList.Width = inner;
+            }
+            if (activeTab == _appearanceTab && _appearancePreview is not null)
+                _appearancePreview.Width = inner;
+            if (activeTab == _aboutTab)
+                _aboutDescription.MaximumSize = new Size(inner, 0);
+            if (activeTab == _accountsTab)
+            {
+                int textBoxW = Math.Clamp(inner - 170, 140, 440);
+                _codexPath.Width = textBoxW;
+                _agyPath.Width = textBoxW;
+                int agyFieldW = Math.Clamp(inner - 170, 150, 380);
+                _agy1Label.Width = agyFieldW;
+                _agy1Email.Width = agyFieldW;
+                _agy2Label.Width = agyFieldW;
+                _agy2Email.Width = agyFieldW;
+                int agyComboW = Math.Clamp(inner - 170, 160, 380);
+                _agy1ChromeProfile.Width = agyComboW;
+                _agy2ChromeProfile.Width = agyComboW;
+            }
 
+            _tabLayoutCache[activeTab] = (hostWidth, _uiZoomPercent);
             if (refreshPreview)
                 RefreshAllPreviews();
-            foreach (TabPage tab in _tabs.TabPages)
-            {
-                if (tab.Controls.Count > 0 && tab.Controls[0] is SettingsScrollHost scrollHost)
-                    scrollHost.RefreshLayout();
-            }
+            if (activeTab.Controls.Count > 0 && activeTab.Controls[0] is SettingsScrollHost scrollHost)
+                scrollHost.RefreshLayout(force: true);
         }
         finally
         {
+            activeTab.ResumeLayout(performLayout: true);
             _resizingTabs = false;
         }
     }
 
     private void RefreshAllPreviews()
     {
-        _displayPreview?.RefreshPreview();
-        _appearancePreview?.RefreshPreview();
+        if (_tabs.SelectedTab == _displayTab)
+            _displayPreview?.RefreshPreview();
+        else if (_tabs.SelectedTab == _appearanceTab)
+            _appearancePreview?.RefreshPreview();
     }
 
     private void RaisePreview()
@@ -1181,18 +1375,17 @@ public sealed partial class SettingsForm : Form
         "SourceAgyAccount2" => L("启用 Antigravity 账号 2（双号同屏）", "Enable Antigravity Account 2 (dual bar)"),
         "SourceAgy2Gemini" => L("账号 2 · 显示 Gemini（5H / WK）", "Account 2 · Show Gemini (5H / WK)"),
         "SourceAgy2Claude" => L("账号 2 · 显示 Claude（5H / WK）", "Account 2 · Show Claude (5H / WK)"),
-        "AgyAccountsSection" => L("Antigravity 双账号与切号绑定", "Antigravity Accounts & Quick Switch"),
-        "DetectChromeRow" => L("从本机 Chrome 自动识别配置文件", "Auto-detect local Chrome profiles"),
+        "AgyStatusSection" => L("当前 Antigravity 登录状态", "Antigravity Sign-in Status"),
+        "AgyAccount1Section" => L("Antigravity 账号 1", "Antigravity Account 1"),
+        "AgyAccount2Section" => L("Antigravity 账号 2", "Antigravity Account 2"),
+        "RefreshStatusAction" => L("刷新状态", "Refresh status"),
         "DetectChromeAction" => L("扫描 Chrome", "Scan Chrome"),
-        "SwitchNowAction" => L("立即切换", "Switch now"),
-        "Agy1LabelRow" => L("账号 1 · 昵称", "Account 1 · Nickname"),
-        "Agy1EmailRow" => L("账号 1 · Google 邮箱", "Account 1 · Google Email"),
-        "Agy1ChromeRow" => L("账号 1 · 绑定 Chrome 配置", "Account 1 · Chrome Profile"),
-        "Agy1SwitchRow" => L("账号 1 · 快速切到此号", "Account 1 · Switch active"),
-        "Agy2LabelRow" => L("账号 2 · 昵称", "Account 2 · Nickname"),
-        "Agy2EmailRow" => L("账号 2 · Google 邮箱", "Account 2 · Google Email"),
-        "Agy2ChromeRow" => L("账号 2 · 绑定 Chrome 配置", "Account 2 · Chrome Profile"),
-        "Agy2SwitchRow" => L("账号 2 · 快速切到此号", "Account 2 · Switch active"),
+        "AccountStatusRow" => L("当前状态", "Status"),
+        "AccountLabelRow" => L("账号昵称", "Nickname"),
+        "AccountEmailRow" => L("Google 邮箱", "Google Email"),
+        "AccountChromeRow" => L("绑定 Chrome 配置", "Chrome Profile"),
+        "AccountActionRow" => L("账号操作", "Action"),
+        "SwitchToAccountAction" => L("切换到此账号", "Switch to account"),
         "SourceClaudeCode" => L("Claude Code（未安装可保持关闭）", "Claude Code (optional)"),
         "SourceSystem" => L("系统资源（CPU / RAM）", "System resources (CPU / RAM)"),
         "LayoutOptionsSection" => L("布局与展示", "Layout & Format"),

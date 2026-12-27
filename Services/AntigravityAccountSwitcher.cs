@@ -9,7 +9,8 @@ public sealed record AccountSwitchResult(
     bool Success,
     string Message,
     bool DesktopAppRunning,
-    bool NeedsCliUpdate = false);
+    bool NeedsCliUpdate = false,
+    string? SignedInEmail = null);
 
 internal sealed class AntigravityAccountSwitcher
 {
@@ -67,19 +68,28 @@ internal sealed class AntigravityAccountSwitcher
 
     public async Task<AccountSwitchResult> SwitchToAccountAsync(
         AntigravityAccountConfig target,
-        Func<string, string?>? promptForAuthCode,
+        Action<string>? onStatus,
+        Action<string>? onAuthUrl,
+        Func<string, CancellationToken, Task<string?>>? waitForAuthCode,
         CancellationToken cancellationToken)
     {
         string resolved = AntigravityUsageClient.ResolveExecutable(_executable);
         bool desktopRunning = IsDesktopAppRunning();
+        string displayName = target.DisplayName(1);
 
-        // Step 1: Sign out via official `agy logout` (1.6+) or fallback check
-        var (logoutExit, logoutOutput) = await RunSimpleAsync(resolved, ["--log-file", "NUL", "logout"], TimeSpan.FromSeconds(15), cancellationToken)
-            .ConfigureAwait(false);
+        // Step 1: Sign out via official `agy logout` (1.6+)
+        onStatus?.Invoke("正在退出当前 Antigravity CLI 登录…");
+        var (logoutExit, logoutOutput) = await RunSimpleAsync(
+            resolved,
+            ["--log-file", "NUL", "logout"],
+            TimeSpan.FromSeconds(15),
+            cancellationToken).ConfigureAwait(false);
+
+        if (cancellationToken.IsCancellationRequested)
+            return new AccountSwitchResult(false, "已取消切换账号。", desktopRunning);
 
         if (logoutExit != 0 && logoutOutput.Contains("unexpected argument", StringComparison.OrdinalIgnoreCase))
         {
-            // Installed agy is < 1.6.x (does not have standalone login/logout subcommands yet).
             return new AccountSwitchResult(
                 Success: false,
                 Message: "当前本机 agy CLI 版本较旧，暂不支持命令行一键登出/登录。请在终端运行一次 `agy update` 升级到新版后再点切换。",
@@ -88,6 +98,7 @@ internal sealed class AntigravityAccountSwitcher
         }
 
         // Step 2: Start official `agy login --no-browser` and capture the printed OAuth URL
+        onStatus?.Invoke("正在获取 Google 登录链接…");
         ProcessStartInfo loginPsi = CreateBaseStartInfo(resolved);
         loginPsi.ArgumentList.Add("--log-file");
         loginPsi.ArgumentList.Add("NUL");
@@ -100,90 +111,157 @@ internal sealed class AntigravityAccountSwitcher
 
         var outputBuilder = new StringBuilder();
         bool browserOpened = false;
-        bool promptedCode = false;
         object sync = new();
 
-        void HandleLine(string? line)
+        void InspectBufferedText(string text)
         {
-            if (string.IsNullOrWhiteSpace(line)) return;
+            if (string.IsNullOrEmpty(text)) return;
+            string? urlToOpen = null;
             lock (sync)
             {
-                outputBuilder.AppendLine(line);
                 if (!browserOpened)
                 {
-                    Match urlMatch = UrlRegex.Match(line);
+                    Match urlMatch = UrlRegex.Match(text);
                     if (urlMatch.Success)
                     {
-                        string url = urlMatch.Value.TrimEnd('.', ',', ')', ']');
+                        urlToOpen = urlMatch.Value.TrimEnd('.', ',', ')', ']');
                         browserOpened = true;
-                        AppLog.Info($"Opening Antigravity OAuth URL in Chrome profile '{target.ChromeProfileDir}'.");
-                        ChromeProfileDetector.OpenUrlInProfile(url, target.ChromeProfileDir);
                     }
                 }
-                if (!promptedCode && promptForAuthCode is not null
-                    && (line.Contains("paste", StringComparison.OrdinalIgnoreCase)
-                        || line.Contains("authorization code", StringComparison.OrdinalIgnoreCase)
-                        || line.Contains("enter code", StringComparison.OrdinalIgnoreCase)))
-                {
-                    promptedCode = true;
-                    _ = Task.Run(() =>
-                    {
-                        try
-                        {
-                            string? code = promptForAuthCode(target.DisplayName(1));
-                            if (!string.IsNullOrWhiteSpace(code) && !process.HasExited)
-                            {
-                                process.StandardInput.WriteLine(code.Trim());
-                                process.StandardInput.Flush();
-                            }
-                        }
-                        catch { }
-                    });
-                }
+            }
+
+            if (urlToOpen is not null)
+            {
+                AppLog.Info($"Opening Antigravity OAuth URL in Chrome profile '{target.ChromeProfileDir}'.");
+                onAuthUrl?.Invoke(urlToOpen);
+                ChromeProfileDetector.OpenUrlInProfile(urlToOpen, target.ChromeProfileDir);
+                onStatus?.Invoke("已在绑定 Chrome 窗口打开登录页，请授权后粘贴授权码…");
             }
         }
 
-        Task readOut = Task.Run(async () =>
+        async Task ReadStreamChunkedAsync(StreamReader reader, CancellationToken ct)
         {
-            while (await process.StandardOutput.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
-                HandleLine(line);
-        }, cancellationToken);
+            var buffer = new char[1024];
+            var streamAccum = new StringBuilder();
+            while (!ct.IsCancellationRequested)
+            {
+                int read;
+                try
+                {
+                    read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    break;
+                }
+                if (read <= 0)
+                    break;
 
-        Task readErr = Task.Run(async () =>
+                string chunk = new(buffer, 0, read);
+                lock (sync)
+                {
+                    outputBuilder.Append(chunk);
+                    if (outputBuilder.Length > 16_384)
+                        outputBuilder.Remove(0, outputBuilder.Length - 8_192);
+                }
+                streamAccum.Append(chunk);
+                if (streamAccum.Length > 8_192)
+                    streamAccum.Remove(0, streamAccum.Length - 4_096);
+
+                // Inspect full accumulated text so URLs split across chunks are caught cleanly,
+                // and un-terminated prompts (no trailing '\n') never block.
+                InspectBufferedText(streamAccum.ToString());
+            }
+        }
+
+        using var switchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        switchCts.CancelAfter(TimeSpan.FromSeconds(180));
+        CancellationToken switchToken = switchCts.Token;
+
+        Task readOut = ReadStreamChunkedAsync(process.StandardOutput, switchToken);
+        Task readErr = ReadStreamChunkedAsync(process.StandardError, switchToken);
+
+        Task codeLoopTask = Task.CompletedTask;
+        if (waitForAuthCode is not null)
         {
-            while (await process.StandardError.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
-                HandleLine(line);
-        }, cancellationToken);
+            codeLoopTask = Task.Run(async () =>
+            {
+                while (!switchToken.IsCancellationRequested && !process.HasExited)
+                {
+                    string? code;
+                    try
+                    {
+                        code = await waitForAuthCode(displayName, switchToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    if (code is null)
+                        break;
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(120));
+                    string trimmed = code.Trim();
+                    if (trimmed.Length == 0 || process.HasExited)
+                        continue;
+
+                    onStatus?.Invoke("正在验证授权码…");
+                    try
+                    {
+                        await process.StandardInput.WriteAsync(trimmed + "\n").ConfigureAwait(false);
+                        await process.StandardInput.FlushAsync(switchToken).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        break;
+                    }
+                }
+            }, CancellationToken.None);
+        }
 
         try
         {
-            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            await process.WaitForExitAsync(switchToken).ConfigureAwait(false);
+            switchCts.Cancel(); // Stop waiting for further auth codes if process finished on its own.
             await Task.WhenAll(readOut, readErr).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
+            switchCts.Cancel();
             TryKill(process);
-            return new AccountSwitchResult(false, "等待浏览器授权超时（120秒），已取消切换。", desktopRunning);
+            bool userCancelled = cancellationToken.IsCancellationRequested;
+            return new AccountSwitchResult(
+                false,
+                userCancelled ? "已取消切换账号。" : "等待浏览器授权超时（180秒），已取消切换。",
+                desktopRunning);
         }
         catch
         {
             // Readers finished or closed.
         }
+        finally
+        {
+            switchCts.Cancel();
+            try { await codeLoopTask.WaitAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false); } catch { }
+        }
 
         desktopRunning = IsDesktopAppRunning();
         if (process.ExitCode == 0)
         {
+            onStatus?.Invoke("登录成功，正在确认当前活跃邮箱…");
+            string? signedInEmail = await TryGetActiveEmailViaStatusAsync(CancellationToken.None).ConfigureAwait(false);
+            string shownName = !string.IsNullOrWhiteSpace(signedInEmail) ? $"{displayName}（{signedInEmail}）" : displayName;
             string msg = desktopRunning
-                ? $"已切换到 {target.DisplayName(1)}。检测到 Antigravity 桌面版正在运行，如需同步请手头任务结束后重启桌面版。"
-                : $"已成功切换到 {target.DisplayName(1)}，正在刷新最新额度。";
-            return new AccountSwitchResult(true, msg, desktopRunning);
+                ? $"已切换到 {shownName}。检测到 Antigravity 桌面版正在运行，如需同步请手头任务结束后重启桌面版。"
+                : $"已成功切换到 {shownName}，正在刷新最新额度。";
+            return new AccountSwitchResult(true, msg, desktopRunning, SignedInEmail: signedInEmail);
         }
 
-        string errDetail = outputBuilder.ToString().Trim();
-        if (errDetail.Length > 180) errDetail = errDetail[..180] + "…";
+        string errDetail;
+        lock (sync)
+        {
+            errDetail = outputBuilder.ToString().Trim();
+        }
+        if (errDetail.Length > 200) errDetail = errDetail[..200] + "…";
         return new AccountSwitchResult(
             false,
             string.IsNullOrWhiteSpace(errDetail) ? $"切换失败（退出码 {process.ExitCode}）。" : errDetail,
@@ -237,6 +315,7 @@ internal sealed class AntigravityAccountSwitcher
             StandardErrorEncoding = Utf8NoBom
         };
         psi.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
+        psi.Environment["AGY_CLI_NONINTERACTIVE_HEADLESS"] = "true";
         psi.Environment["NO_COLOR"] = "1";
         psi.Environment["TERM"] = "dumb";
 

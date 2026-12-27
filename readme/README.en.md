@@ -40,7 +40,7 @@
   - Reorder groups or individual items anytime via drag-and-drop in **Settings → Display**.
 - **Per-Provider Hover Cards**: Hover over any provider section to view a clean, themed dark/light card with exact reset timestamps and status.
 - **Always-On-Top Keep-Alive**: Stays cleanly above the taskbar and desktop (`Win+D`) without triggering unnecessary repaints.
-- **Resizable & Zoomable 4-Tab Settings**: Clean **General / Display / Appearance / About** tabs, free window resizing, 75%–150% UI zoom (`− / 100% / +`, `Ctrl + Wheel`, `Ctrl + +/-/0`), 28 palettes, transparent background, and one-click **Restore colorful** bar colors.
+- **Resizable & Zoomable 5-Tab Settings**: Clean **General / Accounts / Display / Appearance / About** tabs with a dedicated **Accounts** page for Antigravity dual-account switching and CLI paths, smooth scroll/preview caching, free window resizing, 75%–150% UI zoom (`− / 100% / +`, `Ctrl + Wheel`, `Ctrl + +/-/0`), 28 palettes, transparent background, and one-click **Restore colorful** bar colors.
 
 ## Previews
 
@@ -56,8 +56,8 @@
 
 Grab the latest release from [GitHub Releases](https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor/releases/latest):
 
-- **`AIUsageMonitor-v2.1.0-win-x64.zip`**: Self-contained single-file package (no .NET runtime required).
-- **`AIUsageMonitor-v2.1.0-win-x64-portable.exe`**: Lightweight ~680 KB single-file executable (requires .NET 8 Desktop Runtime).
+- **`AIUsageMonitor-v2.1.1-win-x64.zip`**: Self-contained single-file package (no .NET runtime required).
+- **`AIUsageMonitor-v2.1.1-win-x64-portable.exe`**: Lightweight ~690 KB single-file executable (requires .NET 8 Desktop Runtime).
 
 Or build from source on Windows 10/11 with [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0):
 

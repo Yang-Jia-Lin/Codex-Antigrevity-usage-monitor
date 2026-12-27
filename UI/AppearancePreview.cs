@@ -39,6 +39,7 @@ internal sealed class AppearancePreview : Panel
         _horizontalScroll.Bounds = new Rectangle(0, _canvas.Height, ClientSize.Width, 12);
         _horizontalScroll.SetRange(_horizontalOffset, maximum, ClientSize.Width);
         Height = Math.Clamp(_canvas.Height + (_horizontalScroll.Visible ? 16 : 4), (int)(86 * dpi), (int)(220 * dpi));
+        _canvas.RebuildCache();
         _canvas.Invalidate();
     }
 
@@ -53,6 +54,12 @@ internal sealed class AppearancePreview : Panel
     internal sealed class PreviewCanvas : Control
     {
         private readonly AppearancePreview _owner;
+        private Bitmap? _cachedBarBitmap;
+        private Size _cachedScaledSize;
+        private bool _cachedLight;
+        private Bitmap? _checkerTileBitmap;
+        private TextureBrush? _checkerBrush;
+        private (bool Light, int Cell) _checkerKey;
         private float DpiScale => DeviceDpi / 96f;
 
         public PreviewCanvas(AppearancePreview owner)
@@ -62,32 +69,21 @@ internal sealed class AppearancePreview : Panel
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        internal void RebuildCache()
         {
-            base.OnPaint(e);
             AppSettings resolved = AppearanceTheme.Resolve(_owner.Settings);
-            bool light = CompactBarTheme.IsLight(resolved.ThemeVariant);
-
-            // Subtle checkerboard backdrop so transparent vs opaque background is immediately visible
-            Color tileA = light ? Color.FromArgb(234, 238, 243) : Color.FromArgb(28, 31, 37);
-            Color tileB = light ? Color.FromArgb(222, 227, 234) : Color.FromArgb(35, 39, 46);
-            int cell = Math.Max(8, (int)Math.Round(10 * DpiScale));
-            using var brushA = new SolidBrush(tileA);
-            using var brushB = new SolidBrush(tileB);
-            e.Graphics.FillRectangle(brushA, ClientRectangle);
-            for (int y = 0; y < Height; y += cell)
-            for (int x = 0; x < Width; x += cell)
-            {
-                if (((x / cell) + (y / cell)) % 2 == 1)
-                    e.Graphics.FillRectangle(brushB, x, y, cell, cell);
-            }
+            _cachedLight = CompactBarTheme.IsLight(resolved.ThemeVariant);
 
             Size size = CompactBarRenderer.CalculateSize(resolved, DpiScale, (int)(48 * DpiScale));
             Size scaled = CompactBarForm.ScaleSize(size, resolved.CompactBarScalePercent);
+            _cachedScaledSize = scaled;
+
+            _cachedBarBitmap?.Dispose();
+            _cachedBarBitmap = null;
             if (size.Width <= 1 || size.Height <= 1)
                 return;
 
-            using var bitmap = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            var bitmap = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             bitmap.SetResolution(DeviceDpi, DeviceDpi);
             using (var g = Graphics.FromImage(bitmap))
             {
@@ -95,11 +91,58 @@ internal sealed class AppearancePreview : Panel
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 CompactBarRenderer.Draw(g, size, resolved, _owner.Snapshot, _owner.SystemUsage, DpiScale, themeResolved: true);
             }
+            _cachedBarBitmap = bitmap;
+        }
 
-            int xPos = Math.Max((int)Math.Round(16 * DpiScale), (Width - scaled.Width) / 2);
-            int yPos = Math.Max(4, (Height - scaled.Height) / 2);
-            e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            e.Graphics.DrawImage(bitmap, new Rectangle(xPos, yPos, scaled.Width, scaled.Height));
+        private TextureBrush GetCheckerBrush(bool light, int cell)
+        {
+            var key = (light, cell);
+            if (_checkerBrush is not null && _checkerKey == key)
+                return _checkerBrush;
+
+            _checkerBrush?.Dispose();
+            _checkerTileBitmap?.Dispose();
+
+            Color tileA = light ? Color.FromArgb(234, 238, 243) : Color.FromArgb(28, 31, 37);
+            Color tileB = light ? Color.FromArgb(222, 227, 234) : Color.FromArgb(35, 39, 46);
+            var tile = new Bitmap(cell * 2, cell * 2, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(tile))
+            using (var brushA = new SolidBrush(tileA))
+            using (var brushB = new SolidBrush(tileB))
+            {
+                g.FillRectangle(brushA, 0, 0, cell * 2, cell * 2);
+                g.FillRectangle(brushB, cell, 0, cell, cell);
+                g.FillRectangle(brushB, 0, cell, cell, cell);
+            }
+            _checkerTileBitmap = tile;
+            _checkerBrush = new TextureBrush(tile, WrapMode.Tile);
+            _checkerKey = key;
+            return _checkerBrush;
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            RebuildCache();
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (_cachedBarBitmap is null)
+                RebuildCache();
+
+            int cell = Math.Max(8, (int)Math.Round(10 * DpiScale));
+            e.Graphics.FillRectangle(GetCheckerBrush(_cachedLight, cell), ClientRectangle);
+
+            if (_cachedBarBitmap is not null && _cachedScaledSize.Width > 1 && _cachedScaledSize.Height > 1)
+            {
+                int xPos = Math.Max((int)Math.Round(16 * DpiScale), (Width - _cachedScaledSize.Width) / 2);
+                int yPos = Math.Max(4, (Height - _cachedScaledSize.Height) / 2);
+                e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                e.Graphics.DrawImage(_cachedBarBitmap, new Rectangle(xPos, yPos, _cachedScaledSize.Width, _cachedScaledSize.Height));
+            }
 
             using var borderPen = new Pen(Color.FromArgb(40, ForeColor), 1);
             e.Graphics.DrawRectangle(borderPen, 0, 0, Math.Max(1, Width - 1), Math.Max(1, Height - 1));
@@ -109,6 +152,20 @@ internal sealed class AppearancePreview : Panel
         {
             SettingsForm.ScrollParent(this, e);
             base.OnMouseWheel(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _cachedBarBitmap?.Dispose();
+                _cachedBarBitmap = null;
+                _checkerBrush?.Dispose();
+                _checkerBrush = null;
+                _checkerTileBitmap?.Dispose();
+                _checkerTileBitmap = null;
+            }
+            base.Dispose(disposing);
         }
     }
 

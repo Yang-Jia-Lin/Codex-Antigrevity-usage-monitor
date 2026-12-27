@@ -123,12 +123,25 @@ internal sealed class SettingsRow : Panel
     }
 }
 
+internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel
+{
+    public BufferedFlowLayoutPanel()
+    {
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+    }
+}
+
 internal sealed class SettingsScrollHost : Control
 {
     private readonly SettingsScrollBar _scrollBar;
     private Control? _content;
     private int _offset;
     private bool _arranging;
+    private bool _scrolling;
+    private Size _lastViewportSize;
+    private int _lastContentWidth = -1;
+    private int _lastContentHeight = -1;
 
     public SettingsScrollHost()
     {
@@ -148,18 +161,33 @@ internal sealed class SettingsScrollHost : Control
         _content = content;
         content.Dock = DockStyle.None;
         content.Location = Point.Empty;
+        _lastContentWidth = -1;
+        _lastContentHeight = -1;
         content.SizeChanged += ContentChanged;
         content.Layout += ContentLayout;
         Controls.Add(content);
         _scrollBar.BringToFront();
-        RefreshLayout();
+        RefreshLayout(force: true);
     }
 
-    private void ContentChanged(object? sender, EventArgs e) => RefreshLayout();
-    private void ContentLayout(object? sender, LayoutEventArgs e) => RefreshLayout();
+    private void ContentChanged(object? sender, EventArgs e)
+    {
+        if (!_scrolling && !_arranging && _content is not null && _content.Height != _lastContentHeight)
+            RefreshLayout();
+    }
+    private void ContentLayout(object? sender, LayoutEventArgs e)
+    {
+        if (!_scrolling && !_arranging && _content is not null && _content.Height != _lastContentHeight)
+            RefreshLayout();
+    }
     public event Action<int>? ZoomWheelRequested;
 
-    protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); RefreshLayout(); }
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        if (!_scrolling && ClientSize != _lastViewportSize)
+            RefreshLayout();
+    }
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         if ((Control.ModifierKeys & Keys.Control) != 0)
@@ -177,24 +205,43 @@ internal sealed class SettingsScrollHost : Control
     {
         if (_content is null) return;
         int maximum = Math.Max(0, _content.Height - ClientSize.Height);
-        _offset = Math.Clamp(value, 0, maximum);
-        _content.Location = new Point(0, -_offset);
-        _scrollBar.SetRange(_offset, maximum, ClientSize.Height);
+        int next = Math.Clamp(value, 0, maximum);
+        if (next == _offset && _content.Top == -next)
+        {
+            _scrollBar.SetRange(_offset, maximum, ClientSize.Height);
+            return;
+        }
+        _scrolling = true;
+        try
+        {
+            _offset = next;
+            _content.Location = new Point(0, -_offset);
+            _scrollBar.SetRange(_offset, maximum, ClientSize.Height);
+        }
+        finally { _scrolling = false; }
     }
 
-    internal void RefreshLayout()
+    internal void RefreshLayout(bool force = false)
     {
-        if (_arranging || _content is null || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+        if (_arranging || _scrolling || _content is null || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
         _arranging = true;
         try
         {
             int barWidth = 13;
             int contentWidth = Math.Max(1, ClientSize.Width - barWidth - 4);
+            _lastViewportSize = ClientSize;
             _scrollBar.Bounds = new Rectangle(ClientSize.Width - barWidth, 0, barWidth, ClientSize.Height);
-            _content.MaximumSize = new Size(contentWidth, 0);
-            _content.PerformLayout();
+            if (force || contentWidth != _lastContentWidth || _content.MaximumSize.Width != contentWidth)
+            {
+                _content.MaximumSize = new Size(contentWidth, 0);
+                _content.PerformLayout();
+                _lastContentWidth = contentWidth;
+            }
             Size preferred = _content.GetPreferredSize(new Size(contentWidth, 0));
-            _content.Size = new Size(contentWidth, Math.Max(1, preferred.Height));
+            int targetHeight = Math.Max(1, preferred.Height);
+            if (_content.Width != contentWidth || _content.Height != targetHeight)
+                _content.Size = new Size(contentWidth, targetHeight);
+            _lastContentHeight = _content.Height;
             SetOffset(_offset);
         }
         finally { _arranging = false; }

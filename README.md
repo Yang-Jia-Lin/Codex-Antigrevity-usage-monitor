@@ -44,8 +44,8 @@
   - 鼠标悬停在哪个图标/区域上，仅弹出对应平台的精致深/浅色圆角卡片，展示完整 5H / WK 剩余比例、具体重置时间及 Codex 运行状态，告别杂乱长文本提示。
 - **置顶常驻与防消失**
   - 内置轻量级无重绘置顶守护机制，点击桌面（`Win+D`）或关闭窗口后依旧稳定显示在任务栏/桌面之上。
-- **现代化可缩放设置界面（4 模块）**
-  - 精简重构为 **常规 / 显示 / 外观 / 关于** 四个标签页。
+- **现代化可缩放设置界面（5 模块）**
+  - 精简重构为 **常规 / 账号 / 显示 / 外观 / 关于** 五个标签页，独立「账号」页集中管理 Antigravity 双账号状态、Chrome 配置绑定、一键切号与 CLI 路径，滚动与预览全面缓存优化更流畅。
   - 支持窗口自由拖拽缩放、最大化，并内置 **75%–150% 界面内容放大缩小**（左下角 `− / 100% / +` 按钮、`Ctrl + 滚轮`、`Ctrl + +/-/0`）。
   - 28 套配色主题、系统/深色/浅色切换、透明背景与独立进度条取色，并提供「**恢复彩色**」按钮一键还原默认多色配色。
 
@@ -94,8 +94,8 @@
 
 前往 [GitHub Releases](https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor/releases/latest) 下载：
 
-- **`AIUsageMonitor-v2.1.0-win-x64.zip`**：独立完整版（自带 .NET 8 运行时，解压双击 `AIUsageMonitor.exe` 即可运行）。
-- **`AIUsageMonitor-v2.1.0-win-x64-portable.exe`**：极简轻量版（~680 KB，适用于已安装 .NET 8 Desktop Runtime 的电脑）。
+- **`AIUsageMonitor-v2.1.1-win-x64.zip`**：独立完整版（自带 .NET 8 运行时，解压双击 `AIUsageMonitor.exe` 即可运行）。
+- **`AIUsageMonitor-v2.1.1-win-x64-portable.exe`**：极简轻量版（~690 KB，适用于已安装 .NET 8 Desktop Runtime 的电脑）。
 
 ### 方式二：从源码构建
 

@@ -250,20 +250,23 @@ public sealed class UsageMonitorContext : ApplicationContext
             if (runAgy)
                 _agyLastAttemptTick = nowTick;
 
+            Task<string?>? agyStatusEmailTask = runAgy && (manual || string.IsNullOrWhiteSpace(_activeAntigravityEmail))
+                ? _agySwitcher.TryGetActiveEmailViaStatusAsync(agyTimeout.Token)
+                : null;
             Task<UsageSnapshot> codexTask = wantCodex
                 ? _client.GetUsageAsync(codexTimeout.Token)
                 : Task.FromResult(new UsageSnapshot(null, null, null, null, DateTimeOffset.Now));
             Task<AntigravityQueryResult>? agyTask = runAgy
-                ? _agyClient.QueryUsageAsync(agyTimeout.Token, detectEmail: detectEmail)
+                ? _agyClient.QueryUsageAsync(agyTimeout.Token, detectEmail: detectEmail && agyStatusEmailTask is null)
                 : null;
             Task<ClaudeCodeUsageSnapshot> ccTask = wantCc
                 ? _claudeCodeClient.GetUsageAsync(ccTimeout.Token)
                 : Task.FromResult(ClaudeCodeUsageSnapshot.Empty);
 
-            if (agyTask is not null)
-                await Task.WhenAll(codexTask, agyTask, ccTask);
-            else
-                await Task.WhenAll(codexTask, ccTask);
+            var pending = new List<Task> { codexTask, ccTask };
+            if (agyTask is not null) pending.Add(agyTask);
+            if (agyStatusEmailTask is not null) pending.Add(agyStatusEmailTask);
+            await Task.WhenAll(pending);
 
             UsageSnapshot codexSnapshot = await codexTask;
             ClaudeCodeUsageSnapshot ccSnapshot = await ccTask;
@@ -275,10 +278,14 @@ public sealed class UsageMonitorContext : ApplicationContext
             }
             else if (agyTask is not null)
             {
+                string? statusEmail = agyStatusEmailTask is not null ? await agyStatusEmailTask : null;
                 AntigravityQueryResult agyResult = await agyTask;
                 AntigravityUsageSnapshot agySnapshot = agyResult.Snapshot;
-                if (!string.IsNullOrWhiteSpace(agySnapshot.AccountEmail))
+                if (!string.IsNullOrWhiteSpace(statusEmail))
+                    _activeAntigravityEmail = statusEmail.Trim();
+                else if (!string.IsNullOrWhiteSpace(agySnapshot.AccountEmail))
                     _activeAntigravityEmail = agySnapshot.AccountEmail;
+                _settingsForm?.UpdateActiveAntigravityEmail(_activeAntigravityEmail);
 
                 int activeSlot = ResolveActiveAntigravitySlot(_activeAntigravityEmail);
                 _activeAntigravitySlot = activeSlot;
@@ -416,24 +423,56 @@ public sealed class UsageMonitorContext : ApplicationContext
         return _activeAntigravitySlot == 2 && _settings.AntigravityAccount2.Enabled ? 2 : 1;
     }
 
-    private async Task SwitchAntigravityAccountAsync(int slot)
+    private async Task SwitchAntigravityAccountAsync(int slot, SettingsForm? ownerForm = null)
     {
         if (_switchingAccount || _exiting)
             return;
 
         AntigravityAccountConfig target = slot == 2 ? _settings.AntigravityAccount2 : _settings.AntigravityAccount1;
+        string chromeLabel = ownerForm is not null
+            ? ownerForm.GetChromeProfileFriendlyLabel(target.ChromeProfileDir)
+            : (ChromeProfileDetector.DetectProfiles()
+                .FirstOrDefault(p => string.Equals(p.Directory, target.ChromeProfileDir, StringComparison.OrdinalIgnoreCase))?.FriendlyLabel
+                ?? target.ChromeProfileDir);
+
         _switchingAccount = true;
+        AccountSwitchResult? result = null;
         try
         {
-            string name = target.DisplayName(slot);
-            _trayIcon.BalloonTipTitle = "AI Usage Monitor";
-            _trayIcon.BalloonTipText = $"正在切换 Antigravity 到「{name}」，请在弹出的 Chrome 窗口确认登录…";
-            _trayIcon.ShowBalloonTip(5000);
+            using var dialog = new AccountSwitchDialog(_settings, target, slot, chromeLabel);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+                _lifetimeCancellation.Token,
+                dialog.UserCancellationToken);
 
-            AccountSwitchResult result = await _agySwitcher.SwitchToAccountAsync(
-                target,
-                promptForAuthCode: acctName => PromptAuthCodeOnUiThread(acctName),
-                _lifetimeCancellation.Token);
+            Task<AccountSwitchResult> switchTask = Task.Run(async () =>
+                await _agySwitcher.SwitchToAccountAsync(
+                    target,
+                    onStatus: dialog.SetStatus,
+                    onAuthUrl: url => dialog.SetAuthUrl(url, target.ChromeProfileDir),
+                    waitForAuthCode: (_, ct) => dialog.WaitForSubmittedCodeAsync(ct),
+                    linkedCts.Token), CancellationToken.None);
+
+            dialog.Shown += (_, _) =>
+            {
+                _ = switchTask.ContinueWith(_ =>
+                {
+                    dialog.CompleteAndClose();
+                }, TaskScheduler.Default);
+            };
+
+            if (ownerForm is { IsDisposed: false, Visible: true })
+                dialog.ShowDialog(ownerForm);
+            else
+                dialog.ShowDialog();
+
+            try
+            {
+                result = await switchTask;
+            }
+            catch (OperationCanceledException)
+            {
+                result = new AccountSwitchResult(false, "已取消切换账号。", AntigravityAccountSwitcher.IsDesktopAppRunning());
+            }
 
             if (result.NeedsCliUpdate)
             {
@@ -462,17 +501,19 @@ public sealed class UsageMonitorContext : ApplicationContext
             if (result.Success)
             {
                 _activeAntigravitySlot = slot;
-                if (!string.IsNullOrWhiteSpace(target.Email))
-                    _activeAntigravityEmail = target.Email.Trim();
+                _activeAntigravityEmail = !string.IsNullOrWhiteSpace(result.SignedInEmail)
+                    ? result.SignedInEmail.Trim()
+                    : (!string.IsNullOrWhiteSpace(target.Email) ? target.Email.Trim() : _activeAntigravityEmail);
                 _agyAuthCircuitOpen = false;
                 _agyConsecutiveFailures = 0;
                 _agyNextAllowedTick = 0;
+                ownerForm?.UpdateActiveAntigravityEmail(_activeAntigravityEmail);
 
                 _trayIcon.BalloonTipTitle = "Antigravity 账号切换成功";
                 _trayIcon.BalloonTipText = result.Message;
                 _trayIcon.ShowBalloonTip(8000);
             }
-            else
+            else if (!dialog.UserCancellationToken.IsCancellationRequested)
             {
                 MessageBox.Show(result.Message, "Antigravity 切换账号", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
@@ -482,39 +523,8 @@ public sealed class UsageMonitorContext : ApplicationContext
             _switchingAccount = false;
         }
 
-        await RefreshAsync(manual: true);
-    }
-
-    private string? PromptAuthCodeOnUiThread(string accountName)
-    {
-        string? result = null;
-        if (_uiDispatcher.IsDisposed || !_uiDispatcher.IsHandleCreated)
-            return null;
-
-        _uiDispatcher.Invoke(() =>
-        {
-            using var dialog = new Form
-            {
-                Text = $"输入授权码 · {accountName}",
-                Width = 420,
-                Height = 155,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = FormStartPosition.CenterScreen,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                TopMost = true
-            };
-            var lbl = new Label { Text = "如果浏览器页面显示了授权码，请粘贴到下方：", Left = 14, Top = 14, Width = 380, AutoSize = true };
-            var tb = new TextBox { Left = 14, Top = 42, Width = 376 };
-            var ok = new Button { Text = "确定", DialogResult = DialogResult.OK, Left = 228, Top = 76, Width = 76 };
-            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Left = 314, Top = 76, Width = 76 };
-            dialog.Controls.AddRange([lbl, tb, ok, cancel]);
-            dialog.AcceptButton = ok;
-            dialog.CancelButton = cancel;
-            if (dialog.ShowDialog() == DialogResult.OK)
-                result = tb.Text;
-        });
-        return result;
+        if (result is { Success: true })
+            await RefreshAsync(manual: true);
     }
 
     private void SignalStartupReady()
@@ -799,6 +809,7 @@ public sealed class UsageMonitorContext : ApplicationContext
         using var form = TakePreparedSettingsForm();
         _settingsForm = form;
         form.UpdatePreviewData(_snapshot, _systemSnapshot);
+        form.UpdateActiveAntigravityEmail(_activeAntigravityEmail);
         form.WindowState = FormWindowState.Normal;
         UpdateSettingsManagementState(form);
         _compactBar.BeginPreview();
@@ -883,15 +894,35 @@ public sealed class UsageMonitorContext : ApplicationContext
         };
         form.PreviewChanged += preview => _compactBar.Preview(preview);
         form.DiagnosticsRequested += (_, _) => CopyDiagnostics();
+        form.RefreshAntigravityStatusRequested += async (_, _) =>
+        {
+            form.UpdateActiveAntigravityEmail(_activeAntigravityEmail, checking: true);
+            string? previous = _activeAntigravityEmail;
+            string? detected = await _agySwitcher.TryGetActiveEmailViaStatusAsync(_lifetimeCancellation.Token);
+            if (!string.IsNullOrWhiteSpace(detected))
+                _activeAntigravityEmail = detected.Trim();
+            form.UpdateActiveAntigravityEmail(_activeAntigravityEmail, checking: false);
+            if (!string.Equals(previous, _activeAntigravityEmail, StringComparison.OrdinalIgnoreCase))
+                await RefreshAsync(manual: true);
+        };
         form.SwitchAntigravityAccountRequested += slot =>
         {
-            // Persist any edited account labels/emails/Chrome profiles before switching
+            // Persist any edited account labels/emails/Chrome profiles/CLI paths before switching
             _settings.AntigravityAccount1 = form.Result.AntigravityAccount1.Copy();
             _settings.AntigravityAccount2 = form.Result.AntigravityAccount2.Copy();
             _settings.ShowAntigravityGemini = _settings.AntigravityAccount1.ShowGemini;
             _settings.ShowAntigravityClaude = _settings.AntigravityAccount1.ShowClaude;
+            string newAgyExe = string.IsNullOrWhiteSpace(form.Result.AgyExecutable) ? "agy" : form.Result.AgyExecutable.Trim();
+            if (!string.Equals(_settings.AgyExecutable, newAgyExe, StringComparison.OrdinalIgnoreCase))
+            {
+                _settings.AgyExecutable = newAgyExe;
+                _agyClient.Dispose();
+                _agyClient = new AntigravityUsageClient(_settings.AgyExecutable);
+                _agySwitcher = new AntigravityAccountSwitcher(_settings.AgyExecutable);
+            }
+            _settings.CodexExecutable = string.IsNullOrWhiteSpace(form.Result.CodexExecutable) ? "codex" : form.Result.CodexExecutable.Trim();
             try { SettingsStore.Save(_settings); } catch { }
-            _ = SwitchAntigravityAccountAsync(slot);
+            _ = SwitchAntigravityAccountAsync(slot, ownerForm: form);
         };
         return form;
     }
