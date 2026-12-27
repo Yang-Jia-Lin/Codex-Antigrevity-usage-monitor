@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using CodexUsageMonitor.Models;
 
 namespace CodexUsageMonitor.Services;
@@ -22,6 +23,9 @@ public readonly record struct AntigravityQueryResult(
 public sealed class AntigravityUsageClient : IDisposable
 {
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    private static readonly Regex AuthEmailLogRegex = new(
+        @"OAuth:\s*authenticated successfully as\s+([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly string[] ReachabilityProbeUrls =
     [
         "https://oauth2.googleapis.com/",
@@ -47,8 +51,9 @@ public sealed class AntigravityUsageClient : IDisposable
     public async Task<AntigravityUsageSnapshot> GetUsageAsync(CancellationToken cancellationToken) =>
         (await QueryUsageAsync(cancellationToken)).Snapshot;
 
-    public async Task<AntigravityQueryResult> QueryUsageAsync(CancellationToken cancellationToken)
+    public async Task<AntigravityQueryResult> QueryUsageAsync(CancellationToken cancellationToken, bool detectEmail = false)
     {
+        string? tempLogPath = null;
         try
         {
             // Fast HTTPS reachability pre-check BEFORE launching agy.exe.
@@ -63,8 +68,11 @@ public sealed class AntigravityUsageClient : IDisposable
                     AntigravityFailureKind.NetworkUnreachable);
             }
 
+            if (detectEmail)
+                tempLogPath = Path.Combine(Path.GetTempPath(), $"aiusagemonitor-agy-{Guid.NewGuid():N}.log");
+
             string resolvedPath = ResolveExecutable(_executable);
-            ProcessStartInfo startInfo = CreateStartInfo(resolvedPath);
+            ProcessStartInfo startInfo = CreateStartInfo(resolvedPath, tempLogPath ?? "NUL");
 
             using var process = new Process { StartInfo = startInfo };
             if (!process.Start())
@@ -92,6 +100,7 @@ public sealed class AntigravityUsageClient : IDisposable
 
             string stdout = await stdoutTask.ConfigureAwait(false);
             string stderr = await stderrTask.ConfigureAwait(false);
+            string? detectedEmail = tempLogPath is not null ? TryExtractEmailFromLog(tempLogPath) : null;
 
             if (process.ExitCode != 0)
             {
@@ -104,11 +113,14 @@ public sealed class AntigravityUsageClient : IDisposable
                 AntigravityFailureKind kind = ClassifyError(detail);
                 AppLog.Warning($"Antigravity CLI exited with code {process.ExitCode} ({kind}): {Truncate(detail, 240)}");
                 return new AntigravityQueryResult(
-                    new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, Truncate(detail, 180)),
+                    new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, Truncate(detail, 180), detectedEmail),
                     kind);
             }
 
             AntigravityUsageSnapshot parsed = ParseOutput(stdout);
+            if (!string.IsNullOrWhiteSpace(detectedEmail))
+                parsed = parsed with { AccountEmail = detectedEmail };
+
             if (!string.IsNullOrWhiteSpace(parsed.Error) && !parsed.HasAnyQuota)
             {
                 return new AntigravityQueryResult(parsed, ClassifyError(parsed.Error));
@@ -131,6 +143,29 @@ public sealed class AntigravityUsageClient : IDisposable
             return new AntigravityQueryResult(
                 new AntigravityUsageSnapshot(null, null, null, null, DateTimeOffset.Now, exception.Message),
                 ClassifyError(exception.Message));
+        }
+        finally
+        {
+            if (tempLogPath is not null)
+            {
+                try { if (File.Exists(tempLogPath)) File.Delete(tempLogPath); }
+                catch { }
+            }
+        }
+    }
+
+    private static string? TryExtractEmailFromLog(string logPath)
+    {
+        try
+        {
+            if (!File.Exists(logPath)) return null;
+            string content = File.ReadAllText(logPath);
+            Match m = AuthEmailLogRegex.Match(content);
+            return m.Success ? m.Groups[1].Value.Trim() : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -379,7 +414,7 @@ public sealed class AntigravityUsageClient : IDisposable
         return trimmed;
     }
 
-    private static ProcessStartInfo CreateStartInfo(string executablePath)
+    private static ProcessStartInfo CreateStartInfo(string executablePath, string logFilePath)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -414,9 +449,9 @@ public sealed class AntigravityUsageClient : IDisposable
         }
 
         // Use dedicated `usage --json` subcommand and discard per-run CLI log files (`--log-file NUL`)
-        // to avoid polluting ~/.gemini/antigravity-cli/log with thousands of log files.
+        // unless email detection requested a short-lived temp log file (deleted immediately after).
         startInfo.ArgumentList.Add("--log-file");
-        startInfo.ArgumentList.Add("NUL");
+        startInfo.ArgumentList.Add(logFilePath);
         startInfo.ArgumentList.Add("usage");
         startInfo.ArgumentList.Add("--json");
         return startInfo;

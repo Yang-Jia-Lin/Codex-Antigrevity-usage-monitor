@@ -33,7 +33,7 @@
 
 - **多平台本地额度监控**
   - **Codex CLI (ChatGPT)**：通过本地 `codex app-server` 获取 5 小时（5H）与每周（WK）额度，支持活动状态圆点；不抓网页、不改认证文件。
-  - **Antigravity CLI (`agy`)**：通过本地 `agy -p "/usage" --output-format json` 实时获取 **Gemini** 与 **Claude** 双系列 5H / WK 额度，可按需分别开关。
+  - **Antigravity CLI (`agy`)（支持双账号同屏 & 定向 Chrome 切号）**：通过本地 `agy --log-file NUL usage --json` 实时获取 **Gemini** 与 **Claude** 双系列 5H / WK 额度；支持同时配置 **账号 1 / 账号 2** 并列显示（当前登录号实时刷新，备用号基于本地缓存与重置倒计时自动推演回血，悬浮卡片清晰标出 `● 实时` / `○ 缓存`）；支持自动扫描本机 Chrome 配置文件，右键菜单或设置页一键调用官方 `agy logout` + `agy login --no-browser` 并定向拉起对应 Chrome 账号窗口完成丝滑切号。
   - **Claude Code（可选）**：开启后仅读取本地凭据查询额度，未安装可保持关闭，零弹窗打扰。
   - **系统资源（可选）**：支持显示 **CPU** 与 **RAM** 占用率，关闭时零后台采样开销。
 - **双模式布局与拖拽排序**
@@ -94,8 +94,8 @@
 
 前往 [GitHub Releases](https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor/releases/latest) 下载：
 
-- **`AIUsageMonitor-v2.0.0-win-x64.zip`**：独立完整版（自带 .NET 8 运行时，解压双击 `AIUsageMonitor.exe` 即可运行）。
-- **`AIUsageMonitor-v2.0.0-win-x64-portable.exe`**：极简轻量版（~655 KB，适用于已安装 .NET 8 Desktop Runtime 的电脑）。
+- **`AIUsageMonitor-v2.1.0-win-x64.zip`**：独立完整版（自带 .NET 8 运行时，解压双击 `AIUsageMonitor.exe` 即可运行）。
+- **`AIUsageMonitor-v2.1.0-win-x64-portable.exe`**：极简轻量版（~680 KB，适用于已安装 .NET 8 Desktop Runtime 的电脑）。
 
 ### 方式二：从源码构建
 

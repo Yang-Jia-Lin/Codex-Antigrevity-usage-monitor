@@ -16,7 +16,7 @@ internal static class CompactBarRenderer
     private static readonly string[] LinearPanelTitles = ["5H", "WK", "00m", "00h", "00d", "CPU", "RAM"];
 
     internal enum Element { Panel, Label, Bar, Percent, ResetTime, ActivityDot }
-    internal enum ProviderKind { ChatGpt, Gemini, Claude, ClaudeCode, System }
+    internal enum ProviderKind { ChatGpt, Gemini, Claude, Gemini2, Claude2, ClaudeCode, System }
     internal sealed record HitRegion(PanelId Panel, Element Element, Rectangle Bounds);
     internal sealed record PanelLayout(PanelId Panel, Rectangle Bounds, Rectangle Content, Rectangle Reset);
     internal sealed record ProviderColumnBounds(ProviderKind Provider, Rectangle Bounds);
@@ -26,11 +26,12 @@ internal static class CompactBarRenderer
         ProviderKind Provider,
         string Title,
         double? Percent,
-        MetricSettings Settings);
+        MetricSettings Settings,
+        bool IsStandby = false);
 
     private sealed record ComputedBar(
         List<ProviderColumnBounds> HoverColumns,
-        List<(ProviderKind Provider, Rectangle Bounds, bool DrawDividerBefore, int DividerX, int DividerTop, int DividerBottom)> Badges,
+        List<(ProviderKind Provider, Rectangle Bounds, bool DrawDividerBefore, int DividerX, int DividerTop, int DividerBottom, bool IsStandby)> Badges,
         List<(MetricRowVisual Row, Rectangle Bounds, bool IsSystem)> Rows,
         Rectangle ActivityBounds,
         Size TotalSize);
@@ -96,6 +97,7 @@ internal static class CompactBarRenderer
 
         bool lightTheme = CompactBarTheme.IsLight(settings.ThemeVariant);
         Color foreground = CompactBarTheme.Foreground(settings.CodexPalette, settings.ThemeVariant);
+        bool showSlotBadges = settings.HasTwoAntigravityAccountsEnabled();
 
         foreach (var badge in bar.Badges)
         {
@@ -115,7 +117,7 @@ internal static class CompactBarRenderer
                     badge.Bounds.Y + (badge.Bounds.Height - iconSize) / 2,
                     iconSize,
                     iconSize);
-                DrawProviderIcon(graphics, badge.Provider, iconRect, lightTheme, scale);
+                DrawProviderIcon(graphics, badge.Provider, iconRect, lightTheme, scale, showSlotBadges, badge.IsStandby);
             }
         }
 
@@ -150,9 +152,9 @@ internal static class CompactBarRenderer
         SystemUsageSnapshot? systemUsage,
         float scale)
     {
-        var hoverColumns = new List<ProviderColumnBounds>(8);
-        var badges = new List<(ProviderKind, Rectangle, bool, int, int, int)>(8);
-        var rows = new List<(MetricRowVisual, Rectangle, bool)>(10);
+        var hoverColumns = new List<ProviderColumnBounds>(10);
+        var badges = new List<(ProviderKind, Rectangle, bool, int, int, int, bool)>(10);
+        var rows = new List<(MetricRowVisual, Rectangle, bool)>(14);
 
         int outerPad = S(2, scale);
         int colGap = S(ProviderColumnGap, scale);
@@ -184,7 +186,7 @@ internal static class CompactBarRenderer
                     if (newProvider)
                     {
                         int dividerX = cursorX + colGap / 2;
-                        badges.Add((visual.Provider, Rectangle.Empty, true, dividerX, outerPad + S(4, scale), outerPad + rowH - S(4, scale)));
+                        badges.Add((visual.Provider, Rectangle.Empty, true, dividerX, outerPad + S(4, scale), outerPad + rowH - S(4, scale), visual.IsStandby));
                         cursorX += colGap;
                     }
                     else
@@ -196,7 +198,7 @@ internal static class CompactBarRenderer
                 itemStartX = cursorX;
                 if (newProvider)
                 {
-                    badges.Add((visual.Provider, new Rectangle(cursorX, outerPad, iconW, rowH), false, 0, 0, 0));
+                    badges.Add((visual.Provider, new Rectangle(cursorX, outerPad, iconW, rowH), false, 0, 0, 0, visual.IsStandby));
                     cursorX += iconW + iconGap;
                 }
 
@@ -264,8 +266,9 @@ internal static class CompactBarRenderer
                 if (i > 0) cursorX += colGap;
 
                 int colStartX = cursorX;
+                bool isStandby = IsProviderStandby(provider, settings, snapshot);
                 badges.Add((provider, new Rectangle(cursorX, outerPad, iconW, totalContentH),
-                    drawDivider, dividerX, outerPad + S(4, scale), outerPad + totalContentH - S(4, scale)));
+                    drawDivider, dividerX, outerPad + S(4, scale), outerPad + totalContentH - S(4, scale), isStandby));
                 cursorX += iconW + iconGap;
 
                 int cellW = S(CellWidthFor(settings.GlobalPresentation, settings.CompactBarStyle, isSystem), scale);
@@ -320,6 +323,8 @@ internal static class CompactBarRenderer
         DisplayGroupId.Codex => (DisplayItemId.CodexFiveHour, DisplayItemId.CodexWeekly),
         DisplayGroupId.Gemini => (DisplayItemId.GeminiFiveHour, DisplayItemId.GeminiWeekly),
         DisplayGroupId.Claude => (DisplayItemId.ClaudeFiveHour, DisplayItemId.ClaudeWeekly),
+        DisplayGroupId.Gemini2 => (DisplayItemId.Gemini2FiveHour, DisplayItemId.Gemini2Weekly),
+        DisplayGroupId.Claude2 => (DisplayItemId.Claude2FiveHour, DisplayItemId.Claude2Weekly),
         DisplayGroupId.ClaudeCode => (DisplayItemId.ClaudeCodeFiveHour, DisplayItemId.ClaudeCodeWeekly),
         _ => (DisplayItemId.Cpu, DisplayItemId.Ram)
     };
@@ -329,9 +334,23 @@ internal static class CompactBarRenderer
         DisplayGroupId.Codex => ProviderKind.ChatGpt,
         DisplayGroupId.Gemini => ProviderKind.Gemini,
         DisplayGroupId.Claude => ProviderKind.Claude,
+        DisplayGroupId.Gemini2 => ProviderKind.Gemini2,
+        DisplayGroupId.Claude2 => ProviderKind.Claude2,
         DisplayGroupId.ClaudeCode => ProviderKind.ClaudeCode,
         _ => ProviderKind.System
     };
+
+    private static bool IsProviderStandby(ProviderKind provider, AppSettings settings, UsageSnapshot? snapshot)
+    {
+        if (!settings.HasTwoAntigravityAccountsEnabled() || snapshot is null)
+            return false;
+        return provider switch
+        {
+            ProviderKind.Gemini or ProviderKind.Claude => snapshot.Antigravity is { IsCached: true },
+            ProviderKind.Gemini2 or ProviderKind.Claude2 => snapshot.AntigravitySecondary is null or { IsCached: true },
+            _ => false
+        };
+    }
 
     private static MetricRowVisual BuildRowVisual(
         DisplayItemId itemId,
@@ -353,18 +372,26 @@ internal static class CompactBarRenderer
             return FormatResetTime(window.ResetsAt, isWeekly, now);
         }
 
-        AntigravityUsageSnapshot? agy = snapshot?.Antigravity;
+        AntigravityUsageSnapshot? agy1 = snapshot?.Antigravity?.ProjectCachedAt(now);
+        AntigravityUsageSnapshot? agy2 = snapshot?.AntigravitySecondary?.ProjectCachedAt(now);
         ClaudeCodeUsageSnapshot? cc = snapshot?.ClaudeCode;
         MetricSettings metricSettings = settings.MetricFor(itemId);
+        bool twoAccounts = settings.HasTwoAntigravityAccountsEnabled();
+        bool standby1 = twoAccounts && (agy1 is { IsCached: true });
+        bool standby2 = twoAccounts && (agy2 is null or { IsCached: true });
 
         return itemId switch
         {
             DisplayItemId.CodexFiveHour => new(itemId, ProviderKind.ChatGpt, LabelFor("5H", snapshot?.FiveHour, false), PercentOf(snapshot?.FiveHour), metricSettings),
             DisplayItemId.CodexWeekly => new(itemId, ProviderKind.ChatGpt, LabelFor("WK", snapshot?.Weekly, true), PercentOf(snapshot?.Weekly), metricSettings),
-            DisplayItemId.GeminiFiveHour => new(itemId, ProviderKind.Gemini, LabelFor("5H", agy?.GeminiFiveHour, false), PercentOf(agy?.GeminiFiveHour), metricSettings),
-            DisplayItemId.GeminiWeekly => new(itemId, ProviderKind.Gemini, LabelFor("WK", agy?.GeminiWeekly, true), PercentOf(agy?.GeminiWeekly), metricSettings),
-            DisplayItemId.ClaudeFiveHour => new(itemId, ProviderKind.Claude, LabelFor("5H", agy?.ClaudeFiveHour, false), PercentOf(agy?.ClaudeFiveHour), metricSettings),
-            DisplayItemId.ClaudeWeekly => new(itemId, ProviderKind.Claude, LabelFor("WK", agy?.ClaudeWeekly, true), PercentOf(agy?.ClaudeWeekly), metricSettings),
+            DisplayItemId.GeminiFiveHour => new(itemId, ProviderKind.Gemini, LabelFor("5H", agy1?.GeminiFiveHour, false), PercentOf(agy1?.GeminiFiveHour), metricSettings, standby1),
+            DisplayItemId.GeminiWeekly => new(itemId, ProviderKind.Gemini, LabelFor("WK", agy1?.GeminiWeekly, true), PercentOf(agy1?.GeminiWeekly), metricSettings, standby1),
+            DisplayItemId.ClaudeFiveHour => new(itemId, ProviderKind.Claude, LabelFor("5H", agy1?.ClaudeFiveHour, false), PercentOf(agy1?.ClaudeFiveHour), metricSettings, standby1),
+            DisplayItemId.ClaudeWeekly => new(itemId, ProviderKind.Claude, LabelFor("WK", agy1?.ClaudeWeekly, true), PercentOf(agy1?.ClaudeWeekly), metricSettings, standby1),
+            DisplayItemId.Gemini2FiveHour => new(itemId, ProviderKind.Gemini2, LabelFor("5H", agy2?.GeminiFiveHour, false), PercentOf(agy2?.GeminiFiveHour), metricSettings, standby2),
+            DisplayItemId.Gemini2Weekly => new(itemId, ProviderKind.Gemini2, LabelFor("WK", agy2?.GeminiWeekly, true), PercentOf(agy2?.GeminiWeekly), metricSettings, standby2),
+            DisplayItemId.Claude2FiveHour => new(itemId, ProviderKind.Claude2, LabelFor("5H", agy2?.ClaudeFiveHour, false), PercentOf(agy2?.ClaudeFiveHour), metricSettings, standby2),
+            DisplayItemId.Claude2Weekly => new(itemId, ProviderKind.Claude2, LabelFor("WK", agy2?.ClaudeWeekly, true), PercentOf(agy2?.ClaudeWeekly), metricSettings, standby2),
             DisplayItemId.ClaudeCodeFiveHour => new(itemId, ProviderKind.ClaudeCode, LabelFor("5H", cc?.FiveHour, false), PercentOf(cc?.FiveHour), metricSettings),
             DisplayItemId.ClaudeCodeWeekly => new(itemId, ProviderKind.ClaudeCode, LabelFor("WK", cc?.Weekly, true), PercentOf(cc?.Weekly), metricSettings),
             DisplayItemId.Cpu => new(itemId, ProviderKind.System, "CPU", systemUsage?.CpuPercent, metricSettings),
@@ -425,6 +452,12 @@ internal static class CompactBarRenderer
 
         titleColor = HexColor.ParseOrDefault(metric.Settings.LabelColor, titleColor);
         textColor = HexColor.ParseOrDefault(metric.Settings.PercentColor, textColor);
+        if (metric.IsStandby)
+        {
+            fillColor = Color.FromArgb(170, fillColor.R, fillColor.G, fillColor.B);
+            titleColor = Color.FromArgb(180, titleColor.R, titleColor.G, titleColor.B);
+            textColor = Color.FromArgb(185, textColor.R, textColor.G, textColor.B);
+        }
         string percentText = PercentText(metric.Percent);
         int measuredTitleWidth = MeasureThemeTextWidth(graphics, metric.Title, font);
         int graphStartX = bounds.X + maxTitleWidth + (style == LinearStyle.LabelBoxes
@@ -563,8 +596,18 @@ internal static class CompactBarRenderer
         graphics.FillPath(fillBrush, fillPath);
     }
 
-    internal static void DrawProviderIcon(Graphics graphics, ProviderKind provider, Rectangle bounds, bool lightTheme, float scale)
+    internal static void DrawProviderIcon(
+        Graphics graphics,
+        ProviderKind provider,
+        Rectangle bounds,
+        bool lightTheme,
+        float scale,
+        bool showSlotBadge = false,
+        bool dimmed = false)
     {
+        if (bounds.Width <= 2 || bounds.Height <= 2)
+            return;
+
         SmoothingMode prevSmoothing = graphics.SmoothingMode;
         PixelOffsetMode prevPixel = graphics.PixelOffsetMode;
         graphics.SmoothingMode = SmoothingMode.HighQuality;
@@ -572,19 +615,26 @@ internal static class CompactBarRenderer
 
         try
         {
+            int alpha = dimmed ? 155 : 255;
             switch (provider)
             {
                 case ProviderKind.ChatGpt:
                     DrawChatGptIcon(graphics, bounds, lightTheme);
                     break;
                 case ProviderKind.Gemini:
-                    DrawGeminiIcon(graphics, bounds);
+                case ProviderKind.Gemini2:
+                    DrawGeminiIcon(graphics, bounds, alpha);
+                    if (showSlotBadge)
+                        DrawSlotNumberBadge(graphics, bounds, provider == ProviderKind.Gemini ? "1" : "2", lightTheme, dimmed, scale);
                     break;
                 case ProviderKind.Claude:
-                    DrawClaudeIcon(graphics, bounds, lightTheme, terminalBadge: false);
+                case ProviderKind.Claude2:
+                    DrawClaudeIcon(graphics, bounds, lightTheme, terminalBadge: false, alpha);
+                    if (showSlotBadge)
+                        DrawSlotNumberBadge(graphics, bounds, provider == ProviderKind.Claude ? "1" : "2", lightTheme, dimmed, scale);
                     break;
                 case ProviderKind.ClaudeCode:
-                    DrawClaudeIcon(graphics, bounds, lightTheme, terminalBadge: true);
+                    DrawClaudeIcon(graphics, bounds, lightTheme, terminalBadge: true, 255);
                     break;
                 case ProviderKind.System:
                     DrawSystemChipIcon(graphics, bounds, lightTheme);
@@ -596,6 +646,34 @@ internal static class CompactBarRenderer
             graphics.SmoothingMode = prevSmoothing;
             graphics.PixelOffsetMode = prevPixel;
         }
+    }
+
+    private static void DrawSlotNumberBadge(Graphics graphics, Rectangle iconBounds, string digit, bool lightTheme, bool dimmed, float scale)
+    {
+        int badgeSize = Math.Max(8, (int)Math.Round(9.5f * scale));
+        var badgeRect = new Rectangle(
+            iconBounds.Right - badgeSize + S(2, scale),
+            iconBounds.Bottom - badgeSize + S(2, scale),
+            badgeSize,
+            badgeSize);
+        Color bg = dimmed
+            ? (lightTheme ? Color.FromArgb(220, 120, 130, 145) : Color.FromArgb(220, 72, 78, 90))
+            : (lightTheme ? Color.FromArgb(245, 24, 30, 42) : Color.FromArgb(245, 18, 22, 30));
+        Color ring = dimmed
+            ? Color.FromArgb(140, 200, 210, 225)
+            : (lightTheme ? Color.FromArgb(220, 255, 255, 255) : Color.FromArgb(200, 140, 195, 255));
+        Color fg = dimmed ? Color.FromArgb(225, 230, 238) : Color.White;
+
+        using (var bgBrush = new SolidBrush(bg))
+            graphics.FillEllipse(bgBrush, badgeRect);
+        using (var pen = new Pen(ring, Math.Max(0.8f, 0.9f * scale)))
+            graphics.DrawEllipse(pen, badgeRect);
+
+        float fontSize = Math.Max(5.8f, 6.2f * scale);
+        using var font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var fgBrush = new SolidBrush(fg);
+        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        graphics.DrawString(digit, font, fgBrush, new RectangleF(badgeRect.X, badgeRect.Y + 0.5f, badgeRect.Width, badgeRect.Height), sf);
     }
 
     private const string OpenAiSvgPath =
@@ -623,7 +701,7 @@ internal static class CompactBarRenderer
         graphics.FillPath(brush, scaled);
     }
 
-    private static void DrawGeminiIcon(Graphics graphics, Rectangle bounds)
+    private static void DrawGeminiIcon(Graphics graphics, Rectangle bounds, int alpha = 255)
     {
         float cx = bounds.X + bounds.Width / 2f;
         float cy = bounds.Y + bounds.Height / 2f;
@@ -645,26 +723,26 @@ internal static class CompactBarRenderer
         using var brush = new LinearGradientBrush(
             new PointF(bounds.Left, bounds.Top),
             new PointF(bounds.Right, bounds.Bottom),
-            Color.FromArgb(255, 66, 133, 244),
-            Color.FromArgb(255, 168, 112, 248));
+            Color.FromArgb(alpha, 66, 133, 244),
+            Color.FromArgb(alpha, 168, 112, 248));
         brush.InterpolationColors = new ColorBlend
         {
             Colors =
             [
-                Color.FromArgb(255, 56, 160, 255),
-                Color.FromArgb(255, 110, 128, 252),
-                Color.FromArgb(255, 178, 108, 246)
+                Color.FromArgb(alpha, 56, 160, 255),
+                Color.FromArgb(alpha, 110, 128, 252),
+                Color.FromArgb(alpha, 178, 108, 246)
             ],
             Positions = [0f, 0.52f, 1f]
         };
         graphics.FillPath(brush, path);
     }
 
-    private static void DrawClaudeIcon(Graphics graphics, Rectangle bounds, bool lightTheme, bool terminalBadge)
+    private static void DrawClaudeIcon(Graphics graphics, Rectangle bounds, bool lightTheme, bool terminalBadge, int alpha = 255)
     {
         Color color = terminalBadge
-            ? (lightTheme ? Color.FromArgb(255, 180, 92, 214) : Color.FromArgb(255, 206, 128, 245))
-            : (lightTheme ? Color.FromArgb(255, 217, 119, 87) : Color.FromArgb(255, 232, 131, 96));
+            ? (lightTheme ? Color.FromArgb(alpha, 180, 92, 214) : Color.FromArgb(alpha, 206, 128, 245))
+            : (lightTheme ? Color.FromArgb(alpha, 217, 119, 87) : Color.FromArgb(alpha, 232, 131, 96));
         float cx = bounds.X + bounds.Width / 2f;
         float cy = bounds.Y + bounds.Height / 2f;
         float r = Math.Min(bounds.Width, bounds.Height) * 0.48f;

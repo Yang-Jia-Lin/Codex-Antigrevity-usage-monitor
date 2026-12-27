@@ -219,6 +219,31 @@ public static class SettingsStore
             settings.LayoutMode = BarLayoutMode.TwoRowGrouped;
             settings.GlobalPresentation = settings.FiveHour?.Presentation ?? MetricPresentation.PercentAndBar;
         }
+        settings.AntigravityAccount1 ??= new AntigravityAccountConfig
+        {
+            Label = "账号 1",
+            Enabled = true,
+            ShowGemini = settings.ShowAntigravityGemini,
+            ShowClaude = settings.ShowAntigravityClaude
+        };
+        settings.AntigravityAccount2 ??= new AntigravityAccountConfig
+        {
+            Label = "账号 2",
+            Enabled = false,
+            ShowGemini = true,
+            ShowClaude = false
+        };
+        if (storedVersion < 6)
+        {
+            settings.AntigravityAccount1.Enabled = true;
+            settings.AntigravityAccount1.ShowGemini = settings.ShowAntigravityGemini;
+            settings.AntigravityAccount1.ShowClaude = settings.ShowAntigravityClaude;
+        }
+        else
+        {
+            settings.ShowAntigravityGemini = settings.AntigravityAccount1.ShowGemini;
+            settings.ShowAntigravityClaude = settings.AntigravityAccount1.ShowClaude;
+        }
         NormalizeAppearance(settings);
         settings.CompactBarScalePercent = Math.Clamp(settings.CompactBarScalePercent, 50, 200);
         settings.FiveHour ??= new MetricSettings();
@@ -227,6 +252,10 @@ public static class SettingsStore
         settings.GeminiWeekly ??= new MetricSettings { FillColor = "#A68BFF" };
         settings.ClaudeFiveHour ??= new MetricSettings { FillColor = "#E58E65" };
         settings.ClaudeWeekly ??= new MetricSettings { FillColor = "#F2C66D" };
+        settings.Gemini2FiveHour ??= new MetricSettings { FillColor = "#38BDF8" };
+        settings.Gemini2Weekly ??= new MetricSettings { FillColor = "#818CF8" };
+        settings.Claude2FiveHour ??= new MetricSettings { FillColor = "#FB7185" };
+        settings.Claude2Weekly ??= new MetricSettings { FillColor = "#FBBF24" };
         settings.ClaudeCodeFiveHour ??= new MetricSettings { FillColor = "#DF7C5B" };
         settings.ClaudeCodeWeekly ??= new MetricSettings { FillColor = "#C992F6" };
         settings.Cpu ??= new MetricSettings { FillColor = "#4CC9B0" };

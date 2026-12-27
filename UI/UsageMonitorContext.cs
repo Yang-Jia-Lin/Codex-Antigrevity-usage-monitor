@@ -31,16 +31,22 @@ public sealed class UsageMonitorContext : ApplicationContext
     private AppSettings _settings;
     private UsageSnapshot _snapshot = UsageSnapshot.Waiting;
     private AntigravityUsageSnapshot _antigravitySnapshot = AntigravityUsageSnapshot.Empty;
+    private AntigravityUsageSnapshot _antigravitySecondarySnapshot = AntigravityUsageSnapshot.Empty;
+    private string? _activeAntigravityEmail;
+    private int _activeAntigravitySlot = 1;
     private ClaudeCodeUsageSnapshot _claudeCodeSnapshot = ClaudeCodeUsageSnapshot.Empty;
     private SystemUsageSnapshot _systemSnapshot = SystemUsageSnapshot.Empty;
     private CodexAppServerClient _client;
     private AntigravityUsageClient _agyClient;
+    private AntigravityAccountSwitcher _agySwitcher;
+    private readonly AntigravityCacheStore _agyCacheStore = new();
     private readonly ClaudeCodeUsageClient _claudeCodeClient = new();
     private UpdateRelease? _availableUpdate;
     private Version? _notifiedUpdateVersion;
     private SettingsForm? _settingsForm;
     private SettingsForm? _preparedSettingsForm;
     private bool _refreshing;
+    private bool _switchingAccount;
     private bool _checkingUpdate;
     private bool _installingUpdate;
     private bool _exiting;
@@ -52,6 +58,7 @@ public sealed class UsageMonitorContext : ApplicationContext
     private int _agyConsecutiveFailures;
     private long _agyNextAllowedTick;
     private long _agyLastAttemptTick = long.MinValue;
+    private long _lastStandbyProjectionTick = long.MinValue;
     private readonly System.Windows.Forms.Timer _resumeTimer = new();
     private DateTimeOffset? _lastSuccessfulRefresh;
     private long _lastActivitySampleTick = long.MinValue;
@@ -67,10 +74,13 @@ public sealed class UsageMonitorContext : ApplicationContext
         _ = Task.Run(Localization.WarmCache);
         _client = new CodexAppServerClient(_settings.CodexExecutable);
         _agyClient = new AntigravityUsageClient(_settings.AgyExecutable);
+        _agySwitcher = new AntigravityAccountSwitcher(_settings.AgyExecutable);
+        HydrateAntigravityCaches();
         _uiDispatcher.CreateControl();
         _compactBar = new CompactBarHost(PostToUi);
         _compactBar.SettingsRequested += (_, _) => ShowSettings();
         _compactBar.RefreshRequested += async (_, _) => await RefreshAsync(manual: true);
+        _compactBar.SwitchAntigravityAccountRequested += async slot => await SwitchAntigravityAccountAsync(slot);
         _compactBar.ResetTimeToggleRequested += (_, _) => ToggleResetTimeDisplay();
         _compactBar.HideRequested += (_, _) => SetCompactBarVisible(false);
         _compactBar.PositionChanged += position =>
@@ -198,7 +208,7 @@ public sealed class UsageMonitorContext : ApplicationContext
 
     private async Task RefreshAsync(bool manual = false)
     {
-        if (_refreshing)
+        if (_refreshing || _switchingAccount)
             return;
         if (!manual && (_sessionLocked || _powerSuspended))
         {
@@ -221,7 +231,7 @@ public sealed class UsageMonitorContext : ApplicationContext
             using var ccTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 
             bool wantCodex = _settings.EnableCodex;
-            bool wantAgy = _settings.EnableAntigravity && (_settings.ShowAntigravityGemini || _settings.ShowAntigravityClaude);
+            bool wantAgy = _settings.HasAnyAntigravityEnabled();
             bool wantCc = _settings.EnableClaudeCode;
 
             if (manual)
@@ -236,6 +246,7 @@ public sealed class UsageMonitorContext : ApplicationContext
                 && nowTick >= _agyNextAllowedTick
                 && (_agyLastAttemptTick == long.MinValue || nowTick - _agyLastAttemptTick >= AgyMinAutoPollIntervalMs)));
 
+            bool detectEmail = runAgy && (manual || string.IsNullOrWhiteSpace(_activeAntigravityEmail) || _settings.HasTwoAntigravityAccountsEnabled());
             if (runAgy)
                 _agyLastAttemptTick = nowTick;
 
@@ -243,7 +254,7 @@ public sealed class UsageMonitorContext : ApplicationContext
                 ? _client.GetUsageAsync(codexTimeout.Token)
                 : Task.FromResult(new UsageSnapshot(null, null, null, null, DateTimeOffset.Now));
             Task<AntigravityQueryResult>? agyTask = runAgy
-                ? _agyClient.QueryUsageAsync(agyTimeout.Token)
+                ? _agyClient.QueryUsageAsync(agyTimeout.Token, detectEmail: detectEmail)
                 : null;
             Task<ClaudeCodeUsageSnapshot> ccTask = wantCc
                 ? _claudeCodeClient.GetUsageAsync(ccTimeout.Token)
@@ -260,24 +271,62 @@ public sealed class UsageMonitorContext : ApplicationContext
             if (!wantAgy)
             {
                 _antigravitySnapshot = AntigravityUsageSnapshot.Empty;
+                _antigravitySecondarySnapshot = AntigravityUsageSnapshot.Empty;
             }
             else if (agyTask is not null)
             {
                 AntigravityQueryResult agyResult = await agyTask;
                 AntigravityUsageSnapshot agySnapshot = agyResult.Snapshot;
+                if (!string.IsNullOrWhiteSpace(agySnapshot.AccountEmail))
+                    _activeAntigravityEmail = agySnapshot.AccountEmail;
+
+                int activeSlot = ResolveActiveAntigravitySlot(_activeAntigravityEmail);
+                _activeAntigravitySlot = activeSlot;
+
                 if (agySnapshot.HasAnyQuota)
                 {
-                    _antigravitySnapshot = agySnapshot;
+                    AntigravityUsageSnapshot liveSnap = agySnapshot with
+                    {
+                        AccountEmail = _activeAntigravityEmail ?? agySnapshot.AccountEmail,
+                        IsCached = false
+                    };
+                    string slotKey = activeSlot == 2 ? "slot2" : "slot1";
+                    _agyCacheStore.SaveSnapshot(_activeAntigravityEmail, slotKey, liveSnap);
+
+                    DateTimeOffset now = DateTimeOffset.Now;
+                    if (activeSlot == 2)
+                    {
+                        _antigravitySecondarySnapshot = liveSnap;
+                        _antigravitySnapshot = _agyCacheStore.GetCached(_settings.AntigravityAccount1.Email, "slot1", now)
+                            ?? (_antigravitySnapshot.HasAnyQuota ? _antigravitySnapshot with { IsCached = true } : AntigravityUsageSnapshot.Empty);
+                    }
+                    else
+                    {
+                        _antigravitySnapshot = liveSnap;
+                        _antigravitySecondarySnapshot = _agyCacheStore.GetCached(_settings.AntigravityAccount2.Email, "slot2", now)
+                            ?? (_antigravitySecondarySnapshot.HasAnyQuota ? _antigravitySecondarySnapshot with { IsCached = true } : AntigravityUsageSnapshot.Empty);
+                    }
+
                     _agyAuthCircuitOpen = false;
                     _agyConsecutiveFailures = 0;
                     _agyNextAllowedTick = 0;
                 }
                 else
                 {
-                    if (_antigravitySnapshot.HasAnyQuota)
-                        _antigravitySnapshot = _antigravitySnapshot with { Error = agySnapshot.Error };
+                    if (activeSlot == 2)
+                    {
+                        if (_antigravitySecondarySnapshot.HasAnyQuota)
+                            _antigravitySecondarySnapshot = _antigravitySecondarySnapshot with { Error = agySnapshot.Error };
+                        else
+                            _antigravitySecondarySnapshot = agySnapshot;
+                    }
                     else
-                        _antigravitySnapshot = agySnapshot;
+                    {
+                        if (_antigravitySnapshot.HasAnyQuota)
+                            _antigravitySnapshot = _antigravitySnapshot with { Error = agySnapshot.Error };
+                        else
+                            _antigravitySnapshot = agySnapshot;
+                    }
 
                     if (agyResult.FailureKind == AntigravityFailureKind.AuthOrTimeout)
                     {
@@ -293,6 +342,10 @@ public sealed class UsageMonitorContext : ApplicationContext
                     }
                 }
             }
+            else
+            {
+                RefreshProjectedStandbySnapshot();
+            }
 
             if (wantCc)
             {
@@ -305,7 +358,13 @@ public sealed class UsageMonitorContext : ApplicationContext
                 _claudeCodeSnapshot = ClaudeCodeUsageSnapshot.Empty;
             }
 
-            _snapshot = codexSnapshot with { Antigravity = _antigravitySnapshot, ClaudeCode = _claudeCodeSnapshot };
+            _snapshot = codexSnapshot with
+            {
+                Antigravity = _antigravitySnapshot,
+                AntigravitySecondary = _antigravitySecondarySnapshot,
+                ActiveAntigravityEmail = _activeAntigravityEmail,
+                ClaudeCode = _claudeCodeSnapshot
+            };
             if (wantCodex && string.IsNullOrWhiteSpace(_snapshot.Error))
             {
                 _lastSuccessfulRefresh = _snapshot.UpdatedAt;
@@ -318,6 +377,144 @@ public sealed class UsageMonitorContext : ApplicationContext
             _refreshing = false;
             SignalStartupReady();
         }
+    }
+
+    private void HydrateAntigravityCaches()
+    {
+        DateTimeOffset now = DateTimeOffset.Now;
+        AntigravityUsageSnapshot? cached1 = _agyCacheStore.GetCached(_settings.AntigravityAccount1.Email, "slot1", now);
+        AntigravityUsageSnapshot? cached2 = _agyCacheStore.GetCached(_settings.AntigravityAccount2.Email, "slot2", now);
+        if (cached1 is not null) _antigravitySnapshot = cached1;
+        if (cached2 is not null) _antigravitySecondarySnapshot = cached2;
+    }
+
+    private void RefreshProjectedStandbySnapshot()
+    {
+        DateTimeOffset now = DateTimeOffset.Now;
+        if (_antigravitySnapshot.IsCached && _antigravitySnapshot.HasAnyQuota)
+            _antigravitySnapshot = _antigravitySnapshot.ProjectCachedAt(now);
+        if (_antigravitySecondarySnapshot.IsCached && _antigravitySecondarySnapshot.HasAnyQuota)
+            _antigravitySecondarySnapshot = _antigravitySecondarySnapshot.ProjectCachedAt(now);
+    }
+
+    private int ResolveActiveAntigravitySlot(string? detectedEmail)
+    {
+        if (!string.IsNullOrWhiteSpace(detectedEmail))
+        {
+            string e = detectedEmail.Trim();
+            if (!string.IsNullOrWhiteSpace(_settings.AntigravityAccount2.Email)
+                && string.Equals(e, _settings.AntigravityAccount2.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return 2;
+            }
+            if (!string.IsNullOrWhiteSpace(_settings.AntigravityAccount1.Email)
+                && string.Equals(e, _settings.AntigravityAccount1.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return 1;
+            }
+        }
+        return _activeAntigravitySlot == 2 && _settings.AntigravityAccount2.Enabled ? 2 : 1;
+    }
+
+    private async Task SwitchAntigravityAccountAsync(int slot)
+    {
+        if (_switchingAccount || _exiting)
+            return;
+
+        AntigravityAccountConfig target = slot == 2 ? _settings.AntigravityAccount2 : _settings.AntigravityAccount1;
+        _switchingAccount = true;
+        try
+        {
+            string name = target.DisplayName(slot);
+            _trayIcon.BalloonTipTitle = "AI Usage Monitor";
+            _trayIcon.BalloonTipText = $"正在切换 Antigravity 到「{name}」，请在弹出的 Chrome 窗口确认登录…";
+            _trayIcon.ShowBalloonTip(5000);
+
+            AccountSwitchResult result = await _agySwitcher.SwitchToAccountAsync(
+                target,
+                promptForAuthCode: acctName => PromptAuthCodeOnUiThread(acctName),
+                _lifetimeCancellation.Token);
+
+            if (result.NeedsCliUpdate)
+            {
+                DialogResult answer = MessageBox.Show(
+                    result.Message + Environment.NewLine + Environment.NewLine + "是否现在打开终端执行 `agy update`？",
+                    "需要升级 agy CLI",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Information);
+                if (answer == DialogResult.Yes)
+                {
+                    try
+                    {
+                        string exe = AntigravityUsageClient.ResolveExecutable(_settings.AgyExecutable);
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = "powershell.exe",
+                            Arguments = $"-NoExit -Command \"& '{exe}' update\"",
+                            UseShellExecute = true
+                        });
+                    }
+                    catch { }
+                }
+                return;
+            }
+
+            if (result.Success)
+            {
+                _activeAntigravitySlot = slot;
+                if (!string.IsNullOrWhiteSpace(target.Email))
+                    _activeAntigravityEmail = target.Email.Trim();
+                _agyAuthCircuitOpen = false;
+                _agyConsecutiveFailures = 0;
+                _agyNextAllowedTick = 0;
+
+                _trayIcon.BalloonTipTitle = "Antigravity 账号切换成功";
+                _trayIcon.BalloonTipText = result.Message;
+                _trayIcon.ShowBalloonTip(8000);
+            }
+            else
+            {
+                MessageBox.Show(result.Message, "Antigravity 切换账号", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        finally
+        {
+            _switchingAccount = false;
+        }
+
+        await RefreshAsync(manual: true);
+    }
+
+    private string? PromptAuthCodeOnUiThread(string accountName)
+    {
+        string? result = null;
+        if (_uiDispatcher.IsDisposed || !_uiDispatcher.IsHandleCreated)
+            return null;
+
+        _uiDispatcher.Invoke(() =>
+        {
+            using var dialog = new Form
+            {
+                Text = $"输入授权码 · {accountName}",
+                Width = 420,
+                Height = 155,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterScreen,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                TopMost = true
+            };
+            var lbl = new Label { Text = "如果浏览器页面显示了授权码，请粘贴到下方：", Left = 14, Top = 14, Width = 380, AutoSize = true };
+            var tb = new TextBox { Left = 14, Top = 42, Width = 376 };
+            var ok = new Button { Text = "确定", DialogResult = DialogResult.OK, Left = 228, Top = 76, Width = 76 };
+            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Left = 314, Top = 76, Width = 76 };
+            dialog.Controls.AddRange([lbl, tb, ok, cancel]);
+            dialog.AcceptButton = ok;
+            dialog.CancelButton = cancel;
+            if (dialog.ShowDialog() == DialogResult.OK)
+                result = tb.Text;
+        });
+        return result;
     }
 
     private void SignalStartupReady()
@@ -343,10 +540,14 @@ public sealed class UsageMonitorContext : ApplicationContext
         var tooltipParts = new List<string>();
         if (_settings.EnableCodex)
             tooltipParts.Add($"Codex {FormatShort(_snapshot.FiveHour)}/{FormatShort(_snapshot.Weekly)}");
-        if (_settings.EnableAntigravity && _settings.ShowAntigravityGemini)
-            tooltipParts.Add($"Gemini {FormatShort(_antigravitySnapshot.GeminiFiveHour)}/{FormatShort(_antigravitySnapshot.GeminiWeekly)}");
-        if (_settings.EnableAntigravity && _settings.ShowAntigravityClaude)
-            tooltipParts.Add($"Claude {FormatShort(_antigravitySnapshot.ClaudeFiveHour)}/{FormatShort(_antigravitySnapshot.ClaudeWeekly)}");
+        if (_settings.EnableAntigravity && _settings.AntigravityAccount1.Enabled && _settings.AntigravityAccount1.ShowGemini)
+            tooltipParts.Add($"Gem1 {FormatShort(_antigravitySnapshot.GeminiFiveHour)}/{FormatShort(_antigravitySnapshot.GeminiWeekly)}");
+        if (_settings.EnableAntigravity && _settings.AntigravityAccount1.Enabled && _settings.AntigravityAccount1.ShowClaude)
+            tooltipParts.Add($"Cld1 {FormatShort(_antigravitySnapshot.ClaudeFiveHour)}/{FormatShort(_antigravitySnapshot.ClaudeWeekly)}");
+        if (_settings.EnableAntigravity && _settings.AntigravityAccount2.Enabled && _settings.AntigravityAccount2.ShowGemini)
+            tooltipParts.Add($"Gem2 {FormatShort(_antigravitySecondarySnapshot.GeminiFiveHour)}/{FormatShort(_antigravitySecondarySnapshot.GeminiWeekly)}");
+        if (_settings.EnableAntigravity && _settings.AntigravityAccount2.Enabled && _settings.AntigravityAccount2.ShowClaude)
+            tooltipParts.Add($"Cld2 {FormatShort(_antigravitySecondarySnapshot.ClaudeFiveHour)}/{FormatShort(_antigravitySecondarySnapshot.ClaudeWeekly)}");
         if (_settings.EnableClaudeCode)
             tooltipParts.Add($"CC {FormatShort(_claudeCodeSnapshot.FiveHour)}/{FormatShort(_claudeCodeSnapshot.Weekly)}");
         if (_settings.EnableSystemMetrics)
@@ -372,6 +573,18 @@ public sealed class UsageMonitorContext : ApplicationContext
             RefreshSystemUsage();
 
         long tick = Environment.TickCount64;
+        if (_settings.HasTwoAntigravityAccountsEnabled()
+            && (_lastStandbyProjectionTick == long.MinValue || tick - _lastStandbyProjectionTick >= 30_000))
+        {
+            _lastStandbyProjectionTick = tick;
+            RefreshProjectedStandbySnapshot();
+            _snapshot = _snapshot with
+            {
+                Antigravity = _antigravitySnapshot,
+                AntigravitySecondary = _antigravitySecondarySnapshot
+            };
+            UpdateDisplay();
+        }
         if (_skippedRefreshWhileAway && !_refreshing && GetUserIdleMilliseconds() < 15_000)
         {
             _skippedRefreshWhileAway = false;
@@ -429,28 +642,11 @@ public sealed class UsageMonitorContext : ApplicationContext
             }
         }
 
-        if (_settings.EnableAntigravity && (_settings.ShowAntigravityGemini || _settings.ShowAntigravityClaude))
+        if (_settings.EnableAntigravity)
         {
-            if (lines.Count > 0) lines.Add("");
-            if (!string.IsNullOrWhiteSpace(_antigravitySnapshot.Error) && !_antigravitySnapshot.HasAnyQuota)
-            {
-                lines.Add($"Antigravity (agy): {_antigravitySnapshot.Error}");
-            }
-            else
-            {
-                if (_settings.ShowAntigravityGemini)
-                {
-                    lines.Add(FormatStatusLine($"Gemini · {Localization.Text("FiveHour")}", _antigravitySnapshot.GeminiFiveHour));
-                    lines.Add(FormatStatusLine($"Gemini · {Localization.Text("Weekly")}", _antigravitySnapshot.GeminiWeekly));
-                }
-                if (_settings.ShowAntigravityClaude)
-                {
-                    lines.Add(FormatStatusLine($"Claude · {Localization.Text("FiveHour")}", _antigravitySnapshot.ClaudeFiveHour));
-                    lines.Add(FormatStatusLine($"Claude · {Localization.Text("Weekly")}", _antigravitySnapshot.ClaudeWeekly));
-                }
-                if (!string.IsNullOrWhiteSpace(_antigravitySnapshot.Error))
-                    lines.Add($"Antigravity: {_antigravitySnapshot.Error}");
-            }
+            AppendAntigravityStatus(lines, _settings.AntigravityAccount1, _antigravitySnapshot, slotIndex: 1, showIndex: _settings.HasTwoAntigravityAccountsEnabled());
+            if (_settings.AntigravityAccount2.Enabled)
+                AppendAntigravityStatus(lines, _settings.AntigravityAccount2, _antigravitySecondarySnapshot, slotIndex: 2, showIndex: true);
         }
 
         if (_settings.EnableClaudeCode)
@@ -487,11 +683,45 @@ public sealed class UsageMonitorContext : ApplicationContext
 
         DateTimeOffset updated = _snapshot.UpdatedAt;
         if (_antigravitySnapshot.UpdatedAt > updated) updated = _antigravitySnapshot.UpdatedAt;
+        if (_antigravitySecondarySnapshot.UpdatedAt > updated) updated = _antigravitySecondarySnapshot.UpdatedAt;
         if (_claudeCodeSnapshot.UpdatedAt > updated) updated = _claudeCodeSnapshot.UpdatedAt;
         if (updated > DateTimeOffset.MinValue)
             lines.Add($"{Localization.Text("LastUpdated")}: {updated:yyyy-MM-dd HH:mm:ss}");
 
         MessageBox.Show(string.Join(Environment.NewLine, lines), Localization.Text("UsageTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void AppendAntigravityStatus(List<string> lines, AntigravityAccountConfig account, AntigravityUsageSnapshot snap, int slotIndex, bool showIndex)
+    {
+        if (!account.Enabled || (!account.ShowGemini && !account.ShowClaude))
+            return;
+
+        if (lines.Count > 0) lines.Add("");
+        string title = string.IsNullOrWhiteSpace(account.Label) ? $"账号 {slotIndex}" : account.Label.Trim();
+        string badge = snap.IsCached ? "缓存" : "实时";
+        string emailPart = !string.IsNullOrWhiteSpace(snap.AccountEmail)
+            ? $" · {snap.AccountEmail}"
+            : (!string.IsNullOrWhiteSpace(account.Email) ? $" · {account.Email}" : "");
+        string headerPrefix = showIndex ? $"Antigravity #{slotIndex} ({title}{emailPart} · {badge})" : $"Antigravity ({title}{emailPart} · {badge})";
+        lines.Add(headerPrefix);
+
+        if (!string.IsNullOrWhiteSpace(snap.Error) && !snap.HasAnyQuota)
+        {
+            lines.Add($"  {snap.Error}");
+            return;
+        }
+        if (account.ShowGemini)
+        {
+            lines.Add("  " + FormatStatusLine($"Gemini · {Localization.Text("FiveHour")}", snap.GeminiFiveHour));
+            lines.Add("  " + FormatStatusLine($"Gemini · {Localization.Text("Weekly")}", snap.GeminiWeekly));
+        }
+        if (account.ShowClaude)
+        {
+            lines.Add("  " + FormatStatusLine($"Claude · {Localization.Text("FiveHour")}", snap.ClaudeFiveHour));
+            lines.Add("  " + FormatStatusLine($"Claude · {Localization.Text("Weekly")}", snap.ClaudeWeekly));
+        }
+        if (!string.IsNullOrWhiteSpace(snap.Error))
+            lines.Add($"  {snap.Error}");
     }
 
     private void ShowQuotaAlerts()
@@ -625,8 +855,10 @@ public sealed class UsageMonitorContext : ApplicationContext
         {
             _agyClient.Dispose();
             _agyClient = new AntigravityUsageClient(_settings.AgyExecutable);
+            _agySwitcher = new AntigravityAccountSwitcher(_settings.AgyExecutable);
         }
 
+        HydrateAntigravityCaches();
         ApplySettings(startTimer: true);
         UpdateDisplay();
         _ = RefreshAsync(manual: true);
@@ -651,6 +883,16 @@ public sealed class UsageMonitorContext : ApplicationContext
         };
         form.PreviewChanged += preview => _compactBar.Preview(preview);
         form.DiagnosticsRequested += (_, _) => CopyDiagnostics();
+        form.SwitchAntigravityAccountRequested += slot =>
+        {
+            // Persist any edited account labels/emails/Chrome profiles before switching
+            _settings.AntigravityAccount1 = form.Result.AntigravityAccount1.Copy();
+            _settings.AntigravityAccount2 = form.Result.AntigravityAccount2.Copy();
+            _settings.ShowAntigravityGemini = _settings.AntigravityAccount1.ShowGemini;
+            _settings.ShowAntigravityClaude = _settings.AntigravityAccount1.ShowClaude;
+            try { SettingsStore.Save(_settings); } catch { }
+            _ = SwitchAntigravityAccountAsync(slot);
+        };
         return form;
     }
 

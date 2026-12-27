@@ -9,6 +9,9 @@ namespace CodexUsageMonitor.UI;
 public sealed class CompactBarForm : Form
 {
     private readonly ToolStripMenuItem _refreshMenu = new();
+    private readonly ToolStripMenuItem _switchAccountMenu = new();
+    private readonly ToolStripMenuItem _switchAccount1Item = new();
+    private readonly ToolStripMenuItem _switchAccount2Item = new();
     private readonly ToolStripMenuItem _toggleResetTimeMenu = new();
     private readonly ToolStripMenuItem _settingsMenu = new();
     private readonly ToolStripMenuItem _hideMenu = new();
@@ -44,6 +47,7 @@ public sealed class CompactBarForm : Form
 
     public event EventHandler? SettingsRequested;
     public event EventHandler? RefreshRequested;
+    public event Action<int>? SwitchAntigravityAccountRequested;
     public event EventHandler? ResetTimeToggleRequested;
     public event EventHandler? PositionChanged;
     public event EventHandler? HideRequested;
@@ -57,25 +61,35 @@ public sealed class CompactBarForm : Form
         StartPosition = FormStartPosition.Manual;
 
         _refreshMenu.Click += (_, _) => RefreshRequested?.Invoke(this, EventArgs.Empty);
+        _switchAccount1Item.Click += (_, _) => SwitchAntigravityAccountRequested?.Invoke(1);
+        _switchAccount2Item.Click += (_, _) => SwitchAntigravityAccountRequested?.Invoke(2);
         _toggleResetTimeMenu.Click += (_, _) => ResetTimeToggleRequested?.Invoke(this, EventArgs.Empty);
         _settingsMenu.Click += (_, _) => SettingsRequested?.Invoke(this, EventArgs.Empty);
         _hideMenu.Click += (_, _) => HideRequested?.Invoke(this, EventArgs.Empty);
 
-        var menuFont = new Font("Segoe UI", 10.5f, FontStyle.Regular, GraphicsUnit.Point);
+        var menuFont = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Point);
         _contextMenu.Font = menuFont;
         _contextMenu.Padding = new Padding(4, 5, 4, 5);
         _contextMenu.ShowImageMargin = true;
         _contextMenu.Renderer = _menuRenderer;
-        foreach (ToolStripMenuItem item in new[] { _refreshMenu, _toggleResetTimeMenu, _settingsMenu, _hideMenu })
+        foreach (ToolStripMenuItem item in new[] { _refreshMenu, _switchAccountMenu, _switchAccount1Item, _switchAccount2Item, _toggleResetTimeMenu, _settingsMenu, _hideMenu })
         {
             item.Font = menuFont;
             item.Padding = new Padding(4, 6, 18, 6);
             item.AutoSize = true;
         }
-        _contextMenu.Items.AddRange([_refreshMenu, _toggleResetTimeMenu, _settingsMenu, _hideMenu]);
+        _switchAccountMenu.DropDownItems.AddRange([_switchAccount1Item, _switchAccount2Item]);
+        if (_switchAccountMenu.DropDown is ToolStripDropDownMenu dropDown)
+        {
+            dropDown.Renderer = _menuRenderer;
+            dropDown.Padding = new Padding(4, 5, 4, 5);
+            dropDown.ShowImageMargin = true;
+        }
+        _contextMenu.Items.AddRange([_refreshMenu, _switchAccountMenu, _toggleResetTimeMenu, _settingsMenu, _hideMenu]);
         _contextMenu.Opening += (_, _) =>
         {
             HideQuotaTooltip();
+            UpdateSwitchAccountMenu();
             UpdateMenuTheme();
         };
         _contextMenu.Opened += (_, _) => { _menuOpenVersion++; StartOutsideClickHook(); };
@@ -121,11 +135,42 @@ public sealed class CompactBarForm : Form
 
     public void ApplyLanguage()
     {
+        bool zh = _settings.Language is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional;
         _refreshMenu.Text = Localization.Text("Refresh");
+        _switchAccountMenu.Text = zh ? "切换 Antigravity 账号" : "Switch Antigravity account";
         _toggleResetTimeMenu.Text = Localization.Text("ResetTime");
         _toggleResetTimeMenu.Checked = _settings.ResetTimeDisplayMode != ResetTimeDisplayMode.None;
         _settingsMenu.Text = Localization.Text("Settings");
         _hideMenu.Text = Localization.Text("Hide");
+        UpdateSwitchAccountMenu();
+    }
+
+    private void UpdateSwitchAccountMenu()
+    {
+        bool show = _settings.EnableAntigravity
+                    && (_settings.AntigravityAccount2.Enabled
+                        || !string.IsNullOrWhiteSpace(_settings.AntigravityAccount2.Email)
+                        || !string.IsNullOrWhiteSpace(_settings.AntigravityAccount2.ChromeProfileDir));
+        _switchAccountMenu.Visible = show;
+        if (!show) return;
+
+        string activeEmail = (_snapshot.ActiveAntigravityEmail ?? _snapshot.Antigravity?.AccountEmail ?? "").Trim();
+        string FormatAcct(int slot, AntigravityAccountConfig acct)
+        {
+            string name = acct.DisplayName(slot);
+            return string.IsNullOrWhiteSpace(acct.Email) ? $"{slot} · {name}" : $"{slot} · {name} ({acct.Email})";
+        }
+        bool isAcct1Active = _snapshot.Antigravity is { IsCached: false }
+            || (!string.IsNullOrWhiteSpace(activeEmail)
+                && string.Equals(activeEmail, _settings.AntigravityAccount1.Email.Trim(), StringComparison.OrdinalIgnoreCase));
+        bool isAcct2Active = _snapshot.AntigravitySecondary is { IsCached: false }
+            || (!string.IsNullOrWhiteSpace(activeEmail)
+                && string.Equals(activeEmail, _settings.AntigravityAccount2.Email.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        _switchAccount1Item.Text = FormatAcct(1, _settings.AntigravityAccount1);
+        _switchAccount1Item.Checked = isAcct1Active && !isAcct2Active;
+        _switchAccount2Item.Text = FormatAcct(2, _settings.AntigravityAccount2);
+        _switchAccount2Item.Checked = isAcct2Active;
     }
 
     private void UpdateMenuTheme()
@@ -133,10 +178,19 @@ public sealed class CompactBarForm : Form
         AppSettings resolved = RenderSettings();
         bool light = CompactBarTheme.IsLight(resolved.ThemeVariant);
         _menuRenderer.LightTheme = light;
-        _contextMenu.BackColor = light ? Color.FromArgb(250, 251, 253) : Color.FromArgb(30, 33, 39);
-        _contextMenu.ForeColor = light ? Color.FromArgb(20, 24, 30) : Color.FromArgb(240, 242, 246);
+        Color bg = light ? Color.FromArgb(250, 251, 253) : Color.FromArgb(30, 33, 39);
+        Color fg = light ? Color.FromArgb(20, 24, 30) : Color.FromArgb(240, 242, 246);
+        _contextMenu.BackColor = bg;
+        _contextMenu.ForeColor = fg;
         foreach (ToolStripItem item in _contextMenu.Items)
-            item.ForeColor = _contextMenu.ForeColor;
+            item.ForeColor = fg;
+        if (_switchAccountMenu.DropDown is ToolStripDropDownMenu dropDown)
+        {
+            dropDown.BackColor = bg;
+            dropDown.ForeColor = fg;
+            foreach (ToolStripItem sub in dropDown.Items)
+                sub.ForeColor = fg;
+        }
     }
 
     public void BeginPreview()

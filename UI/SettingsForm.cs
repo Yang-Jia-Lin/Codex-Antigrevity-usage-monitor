@@ -48,6 +48,19 @@ public sealed partial class SettingsForm : Form
     private readonly SettingsToggle _enableAntigravity = new() { AutoSize = true };
     private readonly SettingsToggle _showAgyGemini = new() { AutoSize = true };
     private readonly SettingsToggle _showAgyClaude = new() { AutoSize = true };
+    private readonly SettingsToggle _enableAgyAccount2 = new() { AutoSize = true };
+    private readonly SettingsToggle _showAgy2Gemini = new() { AutoSize = true };
+    private readonly SettingsToggle _showAgy2Claude = new() { AutoSize = true };
+    private readonly TextBox _agy1Label = new() { Width = 140 };
+    private readonly TextBox _agy1Email = new() { Width = 220 };
+    private readonly SettingsComboBox _agy1ChromeProfile = NewCombo(230);
+    private readonly SettingsButton _agy1SwitchBtn = new() { AutoSize = true };
+    private readonly TextBox _agy2Label = new() { Width = 140 };
+    private readonly TextBox _agy2Email = new() { Width = 220 };
+    private readonly SettingsComboBox _agy2ChromeProfile = NewCombo(230);
+    private readonly SettingsButton _agy2SwitchBtn = new() { AutoSize = true };
+    private readonly SettingsButton _detectChromeBtn = new() { AutoSize = true };
+    private IReadOnlyList<ChromeProfileInfo> _chromeProfiles = [];
     private readonly SettingsToggle _enableClaudeCode = new() { AutoSize = true };
     private readonly SettingsToggle _enableSystemMetrics = new() { AutoSize = true };
     private readonly SettingsComboBox _layoutMode = NewCombo(230);
@@ -100,6 +113,7 @@ public sealed partial class SettingsForm : Form
     internal AppLanguage DisplayLanguage => _displayLanguage;
     public event Action<AppSettings>? PreviewChanged;
     public event EventHandler? DiagnosticsRequested;
+    public event Action<int>? SwitchAntigravityAccountRequested;
 
     public SettingsForm(AppSettings settings)
     {
@@ -281,16 +295,40 @@ public sealed partial class SettingsForm : Form
         _enableAntigravity.Text = "";
         _showAgyGemini.Text = "";
         _showAgyClaude.Text = "";
+        _enableAgyAccount2.Text = "";
+        _showAgy2Gemini.Text = "";
+        _showAgy2Claude.Text = "";
         _enableClaudeCode.Text = "";
         _enableSystemMetrics.Text = "";
 
         sourceRows.Controls.Add(MakeRow("SourceCodex", _enableCodex));
         sourceRows.Controls.Add(MakeRow("SourceCodexActivity", _showActivityPanel, indent: 20));
         sourceRows.Controls.Add(MakeRow("SourceAntigravity", _enableAntigravity));
-        sourceRows.Controls.Add(MakeRow("SourceAgyGemini", _showAgyGemini, indent: 20));
-        sourceRows.Controls.Add(MakeRow("SourceAgyClaude", _showAgyClaude, indent: 20));
+        sourceRows.Controls.Add(MakeRow("SourceAgyGemini", _showAgyGemini, indent: 16));
+        sourceRows.Controls.Add(MakeRow("SourceAgyClaude", _showAgyClaude, indent: 16));
+        sourceRows.Controls.Add(MakeRow("SourceAgyAccount2", _enableAgyAccount2, indent: 10));
+        sourceRows.Controls.Add(MakeRow("SourceAgy2Gemini", _showAgy2Gemini, indent: 20));
+        sourceRows.Controls.Add(MakeRow("SourceAgy2Claude", _showAgy2Claude, indent: 20));
         sourceRows.Controls.Add(MakeRow("SourceClaudeCode", _enableClaudeCode));
         sourceRows.Controls.Add(MakeRow("SourceSystem", _enableSystemMetrics));
+
+        // Section 1.5: Antigravity 双账号与定向 Chrome 切号
+        FlowLayoutPanel agyAccountsRows = CreateSection(content, "AgyAccountsSection");
+        SetLocalizationKey(_detectChromeBtn, "DetectChromeAction");
+        SetLocalizationKey(_agy1SwitchBtn, "SwitchNowAction");
+        SetLocalizationKey(_agy2SwitchBtn, "SwitchNowAction");
+        PopulateChromeProfileCombos();
+        AutoFillChromeProfilesIfBlank();
+
+        agyAccountsRows.Controls.Add(MakeRow("DetectChromeRow", _detectChromeBtn));
+        agyAccountsRows.Controls.Add(MakeRow("Agy1LabelRow", _agy1Label, indent: 8));
+        agyAccountsRows.Controls.Add(MakeRow("Agy1EmailRow", _agy1Email, indent: 8));
+        agyAccountsRows.Controls.Add(MakeRow("Agy1ChromeRow", _agy1ChromeProfile, indent: 8));
+        agyAccountsRows.Controls.Add(MakeRow("Agy1SwitchRow", _agy1SwitchBtn, indent: 8));
+        agyAccountsRows.Controls.Add(MakeRow("Agy2LabelRow", _agy2Label, indent: 8));
+        agyAccountsRows.Controls.Add(MakeRow("Agy2EmailRow", _agy2Email, indent: 8));
+        agyAccountsRows.Controls.Add(MakeRow("Agy2ChromeRow", _agy2ChromeProfile, indent: 8));
+        agyAccountsRows.Controls.Add(MakeRow("Agy2SwitchRow", _agy2SwitchBtn, indent: 8));
 
         // Section 2: 布局与展示
         FlowLayoutPanel layoutRows = CreateSection(content, "LayoutOptionsSection");
@@ -361,8 +399,17 @@ public sealed partial class SettingsForm : Form
             _enableCodex.Checked = _draft.EnableCodex;
             _showActivityPanel.Checked = _draft.ShowActivityPanel;
             _enableAntigravity.Checked = _draft.EnableAntigravity;
-            _showAgyGemini.Checked = _draft.ShowAntigravityGemini;
-            _showAgyClaude.Checked = _draft.ShowAntigravityClaude;
+            _showAgyGemini.Checked = _draft.AntigravityAccount1.ShowGemini;
+            _showAgyClaude.Checked = _draft.AntigravityAccount1.ShowClaude;
+            _enableAgyAccount2.Checked = _draft.AntigravityAccount2.Enabled;
+            _showAgy2Gemini.Checked = _draft.AntigravityAccount2.ShowGemini;
+            _showAgy2Claude.Checked = _draft.AntigravityAccount2.ShowClaude;
+            _agy1Label.Text = _draft.AntigravityAccount1.Label;
+            _agy1Email.Text = _draft.AntigravityAccount1.Email;
+            SelectChromeProfileCombo(_agy1ChromeProfile, _draft.AntigravityAccount1.ChromeProfileDir);
+            _agy2Label.Text = _draft.AntigravityAccount2.Label;
+            _agy2Email.Text = _draft.AntigravityAccount2.Email;
+            SelectChromeProfileCombo(_agy2ChromeProfile, _draft.AntigravityAccount2.ChromeProfileDir);
             _enableClaudeCode.Checked = _draft.EnableClaudeCode;
             _enableSystemMetrics.Checked = _draft.EnableSystemMetrics;
             _layoutMode.SelectedIndex = Math.Clamp((int)_draft.LayoutMode, 0, 1);
@@ -407,8 +454,42 @@ public sealed partial class SettingsForm : Form
         _enableCodex.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableCodex = _enableCodex.Checked);
         _showActivityPanel.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.ShowActivityPanel = _showActivityPanel.Checked);
         _enableAntigravity.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableAntigravity = _enableAntigravity.Checked);
-        _showAgyGemini.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.ShowAntigravityGemini = _showAgyGemini.Checked);
-        _showAgyClaude.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.ShowAntigravityClaude = _showAgyClaude.Checked);
+        _showAgyGemini.CheckedChanged += (_, _) => OnSourceChanged(() =>
+        {
+            _draft.AntigravityAccount1.ShowGemini = _showAgyGemini.Checked;
+            _draft.ShowAntigravityGemini = _showAgyGemini.Checked;
+        });
+        _showAgyClaude.CheckedChanged += (_, _) => OnSourceChanged(() =>
+        {
+            _draft.AntigravityAccount1.ShowClaude = _showAgyClaude.Checked;
+            _draft.ShowAntigravityClaude = _showAgyClaude.Checked;
+        });
+        _enableAgyAccount2.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.AntigravityAccount2.Enabled = _enableAgyAccount2.Checked);
+        _showAgy2Gemini.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.AntigravityAccount2.ShowGemini = _showAgy2Gemini.Checked);
+        _showAgy2Claude.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.AntigravityAccount2.ShowClaude = _showAgy2Claude.Checked);
+        _agy1Label.TextChanged += (_, _) => { if (!_loadingControls) { _draft.AntigravityAccount1.Label = _agy1Label.Text.Trim(); RefreshOrderList(); RaisePreview(); } };
+        _agy1Email.TextChanged += (_, _) => { if (!_loadingControls) _draft.AntigravityAccount1.Email = _agy1Email.Text.Trim(); };
+        _agy2Label.TextChanged += (_, _) => { if (!_loadingControls) { _draft.AntigravityAccount2.Label = _agy2Label.Text.Trim(); RefreshOrderList(); RaisePreview(); } };
+        _agy2Email.TextChanged += (_, _) => { if (!_loadingControls) _draft.AntigravityAccount2.Email = _agy2Email.Text.Trim(); };
+        _agy1ChromeProfile.SelectedIndexChanged += (_, _) => OnChromeProfileComboChanged(_agy1ChromeProfile, _draft.AntigravityAccount1, _agy1Label, _agy1Email);
+        _agy2ChromeProfile.SelectedIndexChanged += (_, _) => OnChromeProfileComboChanged(_agy2ChromeProfile, _draft.AntigravityAccount2, _agy2Label, _agy2Email);
+        _detectChromeBtn.Click += (_, _) =>
+        {
+            PopulateChromeProfileCombos();
+            ApplyDetectedChromeProfiles(overwriteExisting: true);
+            LoadValuesFromDraft();
+            RaisePreview();
+        };
+        _agy1SwitchBtn.Click += (_, _) =>
+        {
+            SyncAccountTextFieldsToDraft();
+            SwitchAntigravityAccountRequested?.Invoke(1);
+        };
+        _agy2SwitchBtn.Click += (_, _) =>
+        {
+            SyncAccountTextFieldsToDraft();
+            SwitchAntigravityAccountRequested?.Invoke(2);
+        };
         _enableClaudeCode.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableClaudeCode = _enableClaudeCode.Checked);
         _enableSystemMetrics.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableSystemMetrics = _enableSystemMetrics.Checked);
 
@@ -492,6 +573,12 @@ public sealed partial class SettingsForm : Form
         _showActivityPanel.Enabled = _enableCodex.Checked;
         _showAgyGemini.Enabled = _enableAntigravity.Checked;
         _showAgyClaude.Enabled = _enableAntigravity.Checked;
+        _enableAgyAccount2.Enabled = _enableAntigravity.Checked;
+        bool agy2Active = _enableAntigravity.Checked && _enableAgyAccount2.Checked;
+        _showAgy2Gemini.Enabled = agy2Active;
+        _showAgy2Claude.Enabled = agy2Active;
+        _agy1SwitchBtn.Enabled = _enableAntigravity.Checked;
+        _agy2SwitchBtn.Enabled = _enableAntigravity.Checked;
 
         _quietHours.Enabled = _quotaNotifications.Checked;
         _fiveHourNotificationPercent.Enabled = _quotaNotifications.Checked;
@@ -501,9 +588,108 @@ public sealed partial class SettingsForm : Form
         _quietHoursEnd.Enabled = hoursEnabled;
     }
 
+    private void PopulateChromeProfileCombos()
+    {
+        _chromeProfiles = ChromeProfileDetector.DetectProfiles();
+        string defaultItem = L("默认浏览器（不指定 Profile）", "Default browser");
+        string[] labels = [defaultItem, .. _chromeProfiles.Select(p => p.FriendlyLabel)];
+        ReplaceItems(_agy1ChromeProfile, labels);
+        ReplaceItems(_agy2ChromeProfile, labels);
+    }
+
+    private void AutoFillChromeProfilesIfBlank()
+    {
+        if (string.IsNullOrWhiteSpace(_draft.AntigravityAccount1.Email)
+            && string.IsNullOrWhiteSpace(_draft.AntigravityAccount1.ChromeProfileDir)
+            && _chromeProfiles.Count > 0)
+        {
+            ApplyDetectedChromeProfiles(overwriteExisting: false);
+        }
+    }
+
+    private void ApplyDetectedChromeProfiles(bool overwriteExisting)
+    {
+        if (_chromeProfiles.Count >= 1 && (overwriteExisting || string.IsNullOrWhiteSpace(_draft.AntigravityAccount1.ChromeProfileDir)))
+        {
+            ChromeProfileInfo p1 = _chromeProfiles[0];
+            _draft.AntigravityAccount1.ChromeProfileDir = p1.Directory;
+            if (overwriteExisting || string.IsNullOrWhiteSpace(_draft.AntigravityAccount1.Email))
+                _draft.AntigravityAccount1.Email = p1.Email;
+            if (overwriteExisting || string.IsNullOrWhiteSpace(_draft.AntigravityAccount1.Label) || _draft.AntigravityAccount1.Label == "账号 1")
+                _draft.AntigravityAccount1.Label = p1.DisplayName;
+        }
+        if (_chromeProfiles.Count >= 2 && (overwriteExisting || string.IsNullOrWhiteSpace(_draft.AntigravityAccount2.ChromeProfileDir)))
+        {
+            ChromeProfileInfo p2 = _chromeProfiles[1];
+            _draft.AntigravityAccount2.ChromeProfileDir = p2.Directory;
+            if (overwriteExisting || string.IsNullOrWhiteSpace(_draft.AntigravityAccount2.Email))
+                _draft.AntigravityAccount2.Email = p2.Email;
+            if (overwriteExisting || string.IsNullOrWhiteSpace(_draft.AntigravityAccount2.Label) || _draft.AntigravityAccount2.Label == "账号 2")
+                _draft.AntigravityAccount2.Label = p2.DisplayName;
+        }
+    }
+
+    private void SelectChromeProfileCombo(SettingsComboBox combo, string profileDir)
+    {
+        if (string.IsNullOrWhiteSpace(profileDir))
+        {
+            combo.SelectedIndex = 0;
+            return;
+        }
+        for (int i = 0; i < _chromeProfiles.Count; i++)
+        {
+            if (string.Equals(_chromeProfiles[i].Directory, profileDir, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedIndex = i + 1;
+                return;
+            }
+        }
+        combo.SelectedIndex = 0;
+    }
+
+    private void OnChromeProfileComboChanged(SettingsComboBox combo, AntigravityAccountConfig target, TextBox labelBox, TextBox emailBox)
+    {
+        if (_loadingControls || _updatingLanguage || combo.SelectedIndex < 0) return;
+        if (combo.SelectedIndex == 0)
+        {
+            target.ChromeProfileDir = "";
+            return;
+        }
+        int idx = combo.SelectedIndex - 1;
+        if (idx >= 0 && idx < _chromeProfiles.Count)
+        {
+            ChromeProfileInfo p = _chromeProfiles[idx];
+            target.ChromeProfileDir = p.Directory;
+            if (string.IsNullOrWhiteSpace(emailBox.Text) && !string.IsNullOrWhiteSpace(p.Email))
+            {
+                emailBox.Text = p.Email;
+                target.Email = p.Email;
+            }
+            if ((string.IsNullOrWhiteSpace(labelBox.Text) || labelBox.Text is "账号 1" or "账号 2") && !string.IsNullOrWhiteSpace(p.DisplayName))
+            {
+                labelBox.Text = p.DisplayName;
+                target.Label = p.DisplayName;
+            }
+        }
+    }
+
+    private void SyncAccountTextFieldsToDraft()
+    {
+        _draft.AntigravityAccount1.Label = _agy1Label.Text.Trim();
+        _draft.AntigravityAccount1.Email = _agy1Email.Text.Trim();
+        _draft.AntigravityAccount2.Label = _agy2Label.Text.Trim();
+        _draft.AntigravityAccount2.Email = _agy2Email.Text.Trim();
+        _draft.ShowAntigravityGemini = _draft.AntigravityAccount1.ShowGemini;
+        _draft.ShowAntigravityClaude = _draft.AntigravityAccount1.ShowClaude;
+    }
+
     private void RefreshOrderList()
     {
         bool zh = _displayLanguage is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional;
+        bool dual = _draft.HasTwoAntigravityAccountsEnabled();
+        string a1 = _draft.AntigravityAccount1.DisplayName(1);
+        string a2 = _draft.AntigravityAccount2.DisplayName(2);
+
         if (_draft.LayoutMode == BarLayoutMode.TwoRowGrouped)
         {
             var entries = new List<OrderEntry>();
@@ -513,8 +699,10 @@ public sealed partial class SettingsForm : Form
                 entries.Add(group switch
                 {
                     DisplayGroupId.Codex => new(group, "ChatGPT (Codex CLI)", CompactBarRenderer.ProviderKind.ChatGpt, HexColor.ParseOrDefault(_draft.FiveHour.FillColor, Color.MediumAquamarine)),
-                    DisplayGroupId.Gemini => new(group, "Gemini (Antigravity)", CompactBarRenderer.ProviderKind.Gemini, HexColor.ParseOrDefault(_draft.GeminiFiveHour.FillColor, Color.CornflowerBlue)),
-                    DisplayGroupId.Claude => new(group, "Claude (Antigravity)", CompactBarRenderer.ProviderKind.Claude, HexColor.ParseOrDefault(_draft.ClaudeFiveHour.FillColor, Color.Coral)),
+                    DisplayGroupId.Gemini => new(group, dual ? $"Gemini ① ({a1})" : "Gemini (Antigravity)", CompactBarRenderer.ProviderKind.Gemini, HexColor.ParseOrDefault(_draft.GeminiFiveHour.FillColor, Color.CornflowerBlue)),
+                    DisplayGroupId.Claude => new(group, dual ? $"Claude ① ({a1})" : "Claude (Antigravity)", CompactBarRenderer.ProviderKind.Claude, HexColor.ParseOrDefault(_draft.ClaudeFiveHour.FillColor, Color.Coral)),
+                    DisplayGroupId.Gemini2 => new(group, $"Gemini ② ({a2})", CompactBarRenderer.ProviderKind.Gemini2, HexColor.ParseOrDefault(_draft.Gemini2FiveHour.FillColor, Color.DeepSkyBlue)),
+                    DisplayGroupId.Claude2 => new(group, $"Claude ② ({a2})", CompactBarRenderer.ProviderKind.Claude2, HexColor.ParseOrDefault(_draft.Claude2FiveHour.FillColor, Color.HotPink)),
                     DisplayGroupId.ClaudeCode => new(group, "Claude Code", CompactBarRenderer.ProviderKind.ClaudeCode, HexColor.ParseOrDefault(_draft.ClaudeCodeFiveHour.FillColor, Color.MediumOrchid)),
                     _ => new(group, zh ? "系统资源 (CPU / RAM)" : "System (CPU / RAM)", CompactBarRenderer.ProviderKind.System, HexColor.ParseOrDefault(_draft.Cpu.FillColor, Color.MediumSeaGreen))
                 });
@@ -579,6 +767,7 @@ public sealed partial class SettingsForm : Form
         _draft.QuietHoursEnd = (int)_quietHoursEnd.Value;
         _draft.CodexExecutable = string.IsNullOrWhiteSpace(_codexPath.Text) ? "codex" : _codexPath.Text.Trim();
         _draft.AgyExecutable = string.IsNullOrWhiteSpace(_agyPath.Text) ? "agy" : _agyPath.Text.Trim();
+        SyncAccountTextFieldsToDraft();
         _draft.CompactBarScalePercent = (int)_compactBarScale.Value;
         _draft.SettingsUiZoomPercent = _uiZoomPercent;
         if (WindowState == FormWindowState.Normal)
@@ -616,6 +805,7 @@ public sealed partial class SettingsForm : Form
             ReplaceItems(_globalPresentation, T("PercentAndBar"), T("PercentOnly"), T("BarOnly"));
             ReplaceItems(_compactBarStyle, StyleNames());
             ReplaceItems(_codexPalette, PaletteNames());
+            PopulateChromeProfileCombos();
 
             foreach (Action update in _colorButtonUpdates) update();
             UpdateAboutText();
@@ -744,6 +934,8 @@ public sealed partial class SettingsForm : Form
             _globalPresentation.Width = comboW;
             _codexPalette.Width = comboW;
             _compactBarStyle.Width = comboW;
+            _agy1ChromeProfile.Width = Math.Max(180, (int)Math.Round(250 * z));
+            _agy2ChromeProfile.Width = Math.Max(180, (int)Math.Round(250 * z));
             _codexPalette.ItemHeight = Math.Max(26, (int)Math.Round(32 * z));
             _zoomResetButton.Width = Math.Max(56, (int)Math.Round(66 * z));
 
@@ -872,6 +1064,14 @@ public sealed partial class SettingsForm : Form
             int textBoxW = Math.Clamp(inner - 200, 140, 440);
             _codexPath.Width = textBoxW;
             _agyPath.Width = textBoxW;
+            int agyFieldW = Math.Clamp(inner - 190, 140, 290);
+            _agy1Label.Width = agyFieldW;
+            _agy1Email.Width = agyFieldW;
+            _agy2Label.Width = agyFieldW;
+            _agy2Email.Width = agyFieldW;
+            int agyComboW = Math.Clamp(inner - 190, 150, 290);
+            _agy1ChromeProfile.Width = agyComboW;
+            _agy2ChromeProfile.Width = agyComboW;
 
             if (refreshPreview)
                 RefreshAllPreviews();
@@ -976,8 +1176,23 @@ public sealed partial class SettingsForm : Form
         "SourceCodex" => L("Codex CLI（ChatGPT 5H / WK）", "Codex CLI (ChatGPT 5H / WK)"),
         "SourceCodexActivity" => L("显示 Codex 活动状态圆点", "Show Codex activity dot"),
         "SourceAntigravity" => L("Antigravity CLI（agy）", "Antigravity CLI (agy)"),
-        "SourceAgyGemini" => L("显示 Gemini（5H / WK）", "Show Gemini (5H / WK)"),
-        "SourceAgyClaude" => L("显示 Claude（5H / WK）", "Show Claude (5H / WK)"),
+        "SourceAgyGemini" => L("账号 1 · 显示 Gemini（5H / WK）", "Account 1 · Show Gemini (5H / WK)"),
+        "SourceAgyClaude" => L("账号 1 · 显示 Claude（5H / WK）", "Account 1 · Show Claude (5H / WK)"),
+        "SourceAgyAccount2" => L("启用 Antigravity 账号 2（双号同屏）", "Enable Antigravity Account 2 (dual bar)"),
+        "SourceAgy2Gemini" => L("账号 2 · 显示 Gemini（5H / WK）", "Account 2 · Show Gemini (5H / WK)"),
+        "SourceAgy2Claude" => L("账号 2 · 显示 Claude（5H / WK）", "Account 2 · Show Claude (5H / WK)"),
+        "AgyAccountsSection" => L("Antigravity 双账号与切号绑定", "Antigravity Accounts & Quick Switch"),
+        "DetectChromeRow" => L("从本机 Chrome 自动识别配置文件", "Auto-detect local Chrome profiles"),
+        "DetectChromeAction" => L("扫描 Chrome", "Scan Chrome"),
+        "SwitchNowAction" => L("立即切换", "Switch now"),
+        "Agy1LabelRow" => L("账号 1 · 昵称", "Account 1 · Nickname"),
+        "Agy1EmailRow" => L("账号 1 · Google 邮箱", "Account 1 · Google Email"),
+        "Agy1ChromeRow" => L("账号 1 · 绑定 Chrome 配置", "Account 1 · Chrome Profile"),
+        "Agy1SwitchRow" => L("账号 1 · 快速切到此号", "Account 1 · Switch active"),
+        "Agy2LabelRow" => L("账号 2 · 昵称", "Account 2 · Nickname"),
+        "Agy2EmailRow" => L("账号 2 · Google 邮箱", "Account 2 · Google Email"),
+        "Agy2ChromeRow" => L("账号 2 · 绑定 Chrome 配置", "Account 2 · Chrome Profile"),
+        "Agy2SwitchRow" => L("账号 2 · 快速切到此号", "Account 2 · Switch active"),
         "SourceClaudeCode" => L("Claude Code（未安装可保持关闭）", "Claude Code (optional)"),
         "SourceSystem" => L("系统资源（CPU / RAM）", "System resources (CPU / RAM)"),
         "LayoutOptionsSection" => L("布局与展示", "Layout & Format"),
@@ -991,10 +1206,14 @@ public sealed partial class SettingsForm : Form
         "ResetColorfulAction" => L("恢复彩色", "Restore colorful"),
         "Color_CodexFiveHour" => "ChatGPT · 5H",
         "Color_CodexWeekly" => "ChatGPT · WK",
-        "Color_GeminiFiveHour" => "Gemini · 5H",
-        "Color_GeminiWeekly" => "Gemini · WK",
-        "Color_ClaudeFiveHour" => "Claude · 5H",
-        "Color_ClaudeWeekly" => "Claude · WK",
+        "Color_GeminiFiveHour" => "Gemini ① · 5H",
+        "Color_GeminiWeekly" => "Gemini ① · WK",
+        "Color_ClaudeFiveHour" => "Claude ① · 5H",
+        "Color_ClaudeWeekly" => "Claude ① · WK",
+        "Color_Gemini2FiveHour" => "Gemini ② · 5H",
+        "Color_Gemini2Weekly" => "Gemini ② · WK",
+        "Color_Claude2FiveHour" => "Claude ② · 5H",
+        "Color_Claude2Weekly" => "Claude ② · WK",
         "Color_ClaudeCodeFiveHour" => "Claude Code · 5H",
         "Color_ClaudeCodeWeekly" => "Claude Code · WK",
         "Color_Cpu" => "CPU",
@@ -1006,10 +1225,14 @@ public sealed partial class SettingsForm : Form
     {
         DisplayItemId.CodexFiveHour => "ChatGPT · 5H",
         DisplayItemId.CodexWeekly => "ChatGPT · WK",
-        DisplayItemId.GeminiFiveHour => "Gemini · 5H",
-        DisplayItemId.GeminiWeekly => "Gemini · WK",
-        DisplayItemId.ClaudeFiveHour => "Claude · 5H",
-        DisplayItemId.ClaudeWeekly => "Claude · WK",
+        DisplayItemId.GeminiFiveHour => "Gemini ① · 5H",
+        DisplayItemId.GeminiWeekly => "Gemini ① · WK",
+        DisplayItemId.ClaudeFiveHour => "Claude ① · 5H",
+        DisplayItemId.ClaudeWeekly => "Claude ① · WK",
+        DisplayItemId.Gemini2FiveHour => "Gemini ② · 5H",
+        DisplayItemId.Gemini2Weekly => "Gemini ② · WK",
+        DisplayItemId.Claude2FiveHour => "Claude ② · 5H",
+        DisplayItemId.Claude2Weekly => "Claude ② · WK",
         DisplayItemId.ClaudeCodeFiveHour => "Claude Code · 5H",
         DisplayItemId.ClaudeCodeWeekly => "Claude Code · WK",
         DisplayItemId.Cpu => "CPU",
@@ -1021,6 +1244,8 @@ public sealed partial class SettingsForm : Form
         DisplayItemId.CodexFiveHour or DisplayItemId.CodexWeekly => CompactBarRenderer.ProviderKind.ChatGpt,
         DisplayItemId.GeminiFiveHour or DisplayItemId.GeminiWeekly => CompactBarRenderer.ProviderKind.Gemini,
         DisplayItemId.ClaudeFiveHour or DisplayItemId.ClaudeWeekly => CompactBarRenderer.ProviderKind.Claude,
+        DisplayItemId.Gemini2FiveHour or DisplayItemId.Gemini2Weekly => CompactBarRenderer.ProviderKind.Gemini2,
+        DisplayItemId.Claude2FiveHour or DisplayItemId.Claude2Weekly => CompactBarRenderer.ProviderKind.Claude2,
         DisplayItemId.ClaudeCodeFiveHour or DisplayItemId.ClaudeCodeWeekly => CompactBarRenderer.ProviderKind.ClaudeCode,
         _ => CompactBarRenderer.ProviderKind.System
     };

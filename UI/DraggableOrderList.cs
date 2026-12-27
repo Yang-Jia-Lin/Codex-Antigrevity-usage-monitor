@@ -128,7 +128,8 @@ internal sealed class DraggableOrderList : Control
         // Provider icon
         int iconX = gripX + (int)Math.Round(16 * scale);
         var iconRect = new Rectangle(iconX, rect.Y + (rect.Height - iconSize) / 2, iconSize, iconSize);
-        CompactBarRenderer.DrawProviderIcon(g, item.Provider, iconRect, LightTheme, scale);
+        bool showSlotBadge = _items.Any(it => it.Provider is CompactBarRenderer.ProviderKind.Gemini2 or CompactBarRenderer.ProviderKind.Claude2);
+        CompactBarRenderer.DrawProviderIcon(g, item.Provider, iconRect, LightTheme, scale, showSlotBadge);
 
         // Accent swatch pill
         int dotW = Math.Max(6, (int)Math.Round(7 * scale));

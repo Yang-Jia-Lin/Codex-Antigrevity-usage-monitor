@@ -1,8 +1,14 @@
 namespace CodexUsageMonitor.Models;
 
-public sealed record QuotaWindow(double UsedPercent, int WindowDurationMinutes, DateTimeOffset? ResetsAt)
+public sealed record QuotaWindow(double UsedPercent, int WindowDurationMinutes, DateTimeOffset? ResetsAt, bool IsProjectedReset = false)
 {
     public double RemainingPercent => Math.Clamp(100d - UsedPercent, 0d, 100d);
+
+    public bool IsResetPassed(DateTimeOffset now) =>
+        ResetsAt is { } resetsAt && now >= resetsAt;
+
+    public QuotaWindow ProjectAt(DateTimeOffset now) =>
+        IsResetPassed(now) ? new QuotaWindow(0d, WindowDurationMinutes, null, IsProjectedReset: true) : this;
 }
 
 public sealed record AntigravityUsageSnapshot(
@@ -11,7 +17,9 @@ public sealed record AntigravityUsageSnapshot(
     QuotaWindow? ClaudeFiveHour,
     QuotaWindow? ClaudeWeekly,
     DateTimeOffset UpdatedAt,
-    string? Error = null)
+    string? Error = null,
+    string? AccountEmail = null,
+    bool IsCached = false)
 {
     public static AntigravityUsageSnapshot Empty { get; } =
         new(null, null, null, null, DateTimeOffset.MinValue);
@@ -21,6 +29,17 @@ public sealed record AntigravityUsageSnapshot(
         || GeminiWeekly is not null
         || ClaudeFiveHour is not null
         || ClaudeWeekly is not null;
+
+    public AntigravityUsageSnapshot ProjectCachedAt(DateTimeOffset now) =>
+        IsCached
+            ? this with
+            {
+                GeminiFiveHour = GeminiFiveHour?.ProjectAt(now),
+                GeminiWeekly = GeminiWeekly?.ProjectAt(now),
+                ClaudeFiveHour = ClaudeFiveHour?.ProjectAt(now),
+                ClaudeWeekly = ClaudeWeekly?.ProjectAt(now)
+            }
+            : this;
 }
 
 public sealed record ClaudeCodeUsageSnapshot(
@@ -46,10 +65,13 @@ public sealed record UsageSnapshot(
     DateOnly? LastTokenUsageDate = null,
     string? TokenUsageStatus = null,
     AntigravityUsageSnapshot? Antigravity = null,
-    ClaudeCodeUsageSnapshot? ClaudeCode = null)
+    ClaudeCodeUsageSnapshot? ClaudeCode = null,
+    AntigravityUsageSnapshot? AntigravitySecondary = null,
+    string? ActiveAntigravityEmail = null)
 {
     public static UsageSnapshot Waiting { get; } =
         new(null, null, null, null, DateTimeOffset.MinValue, "正在加载用量…",
             Antigravity: AntigravityUsageSnapshot.Empty,
-            ClaudeCode: ClaudeCodeUsageSnapshot.Empty);
+            ClaudeCode: ClaudeCodeUsageSnapshot.Empty,
+            AntigravitySecondary: AntigravityUsageSnapshot.Empty);
 }
