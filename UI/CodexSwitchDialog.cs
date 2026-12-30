@@ -23,9 +23,11 @@ internal sealed class CodexSwitchDialog : Form
         _zh = settings.Language is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional;
         string displayName = target.DisplayName(slot);
         string homeDesc = string.IsNullOrWhiteSpace(codexHome) ? "~/.codex" : Path.GetFileName(codexHome.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        string targetHint = slot == 2
-            ? (_zh ? $"独立目录 {homeDesc} · 不影响账号 1 与桌面端" : $"Isolated {homeDesc} · independent of Account 1 & Desktop")
-            : (_zh ? $"独立目录 {homeDesc} · 不影响账号 2 与桌面端" : $"Isolated {homeDesc} · independent of Account 2 & Desktop");
+        string targetHint = string.IsNullOrWhiteSpace(codexHome)
+            ? (_zh ? "桌面共享目录 ~/.codex · 绑定后自动保存快照并重启桌面端" : "Shared desktop ~/.codex · saves snapshot & relaunches")
+            : slot == 2
+                ? (_zh ? $"独立目录 {homeDesc} · 不影响账号 1 与桌面端" : $"Isolated {homeDesc} · independent of Account 1 & Desktop")
+                : (_zh ? $"独立目录 {homeDesc} · 不影响账号 2 与桌面端" : $"Isolated {homeDesc} · independent of Account 2 & Desktop");
 
         AppSettings resolved = AppearanceTheme.Resolve(settings);
         var colors = CompactBarPaletteCatalog.Get(resolved.CodexPalette, resolved.ThemeVariant);

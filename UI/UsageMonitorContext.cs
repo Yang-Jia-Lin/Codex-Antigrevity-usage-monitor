@@ -40,8 +40,10 @@ public sealed class UsageMonitorContext : ApplicationContext
     private string? _secondaryCodexEmail;
     private string? _secondaryCodexPlanType;
     private string? _desktopCodexEmail;
+    private string? _desktopCodexPlanType;
     private DateTime _desktopAuthWriteTimeUtc = DateTime.MinValue;
     private int _desktopEmailProbeInFlight;
+    private bool _switchingDesktopCodex;
     private AntigravityUsageSnapshot _antigravitySnapshot = AntigravityUsageSnapshot.Empty;
     private AntigravityUsageSnapshot _antigravitySecondarySnapshot = AntigravityUsageSnapshot.Empty;
     private string? _activeAntigravityEmail;
@@ -51,6 +53,7 @@ public sealed class UsageMonitorContext : ApplicationContext
     private CodexAppServerClient _client;
     private CodexAppServerClient _clientSecondary;
     private CodexAccountSwitcher _codexSwitcher;
+    private readonly CodexDesktopAccountManager _codexDesktopManager = new();
     private readonly CodexCacheStore _codexCacheStore = new();
     private AntigravityUsageClient _agyClient;
     private AntigravityAccountSwitcher _agySwitcher;
@@ -102,9 +105,6 @@ public sealed class UsageMonitorContext : ApplicationContext
         _compactBar = new CompactBarHost(PostToUi);
         _compactBar.SettingsRequested += (_, _) => ShowSettings();
         _compactBar.RefreshRequested += async (_, _) => await RefreshAsync(manual: true);
-        _compactBar.SwitchCodexAccountRequested += async slot => await SwitchCodexAccountAsync(slot);
-        _compactBar.SwitchAntigravityAccountRequested += async slot => await SwitchAntigravityAccountAsync(slot);
-        _compactBar.ResetTimeToggleRequested += (_, _) => ToggleResetTimeDisplay();
         _compactBar.HideRequested += (_, _) => SetCompactBarVisible(false);
         _compactBar.PositionChanged += position =>
         {
@@ -989,9 +989,12 @@ public sealed class UsageMonitorContext : ApplicationContext
                 using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 probeCts.CancelAfter(TimeSpan.FromSeconds(10));
                 await using var probe = new CodexAppServerClient(_settings.CodexExecutable, codexHome: null);
-                var (email, _) = await probe.RefreshAccountInfoAsync(probeCts.Token);
+                var (email, plan) = await probe.RefreshAccountInfoAsync(probeCts.Token);
                 _desktopCodexEmail = string.IsNullOrWhiteSpace(email) ? null : email.Trim();
+                _desktopCodexPlanType = string.IsNullOrWhiteSpace(plan) ? null : plan.Trim();
                 _desktopAuthWriteTimeUtc = writeUtc;
+                PostToUi(() => _settingsForm?.UpdateCodexDesktopStatus(
+                    _desktopCodexEmail, _desktopCodexPlanType, _codexDesktopManager.GetVaultStatus()));
             }
             catch (Exception ex)
             {
@@ -1003,6 +1006,185 @@ public sealed class UsageMonitorContext : ApplicationContext
                 Interlocked.Exchange(ref _desktopEmailProbeInFlight, 0);
             }
         });
+    }
+
+    private async Task RefreshDesktopAccountInfoNowAsync(CancellationToken ct)
+    {
+        if (!_codexDesktopManager.HasDesktopCredentials())
+        {
+            _desktopCodexEmail = null;
+            _desktopCodexPlanType = null;
+            _desktopAuthWriteTimeUtc = DateTime.MinValue;
+            return;
+        }
+        try
+        {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            probeCts.CancelAfter(TimeSpan.FromSeconds(10));
+            await using var probe = new CodexAppServerClient(_settings.CodexExecutable, codexHome: null);
+            var (email, plan) = await probe.RefreshAccountInfoAsync(probeCts.Token);
+            _desktopCodexEmail = string.IsNullOrWhiteSpace(email) ? null : email.Trim();
+            _desktopCodexPlanType = string.IsNullOrWhiteSpace(plan) ? null : plan.Trim();
+            try
+            {
+                _desktopAuthWriteTimeUtc = File.GetLastWriteTimeUtc(_codexDesktopManager.DesktopAuthPath);
+            }
+            catch { }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warning($"Immediate Desktop Codex email probe failed: {ex.Message}");
+        }
+    }
+
+    private async Task CaptureCurrentDesktopToSlotAsync(int slot, SettingsForm? ownerForm)
+    {
+        if (_switchingDesktopCodex || _switchingCodexAccount || _switchingAccount || _exiting)
+            return;
+
+        _switchingDesktopCodex = true;
+        try
+        {
+            ownerForm?.UpdateCodexDesktopStatus(_desktopCodexEmail, _desktopCodexPlanType, _codexDesktopManager.GetVaultStatus(), busy: true);
+            if (_codexDesktopManager.HasDesktopCredentials() && string.IsNullOrWhiteSpace(_desktopCodexEmail))
+                await RefreshDesktopAccountInfoNowAsync(_lifetimeCancellation.Token);
+
+            CodexDesktopSwitchResult result = _codexDesktopManager.CaptureCurrentDesktopToSlot(
+                slot, _desktopCodexEmail, _desktopCodexPlanType);
+            ownerForm?.UpdateCodexDesktopStatus(_desktopCodexEmail, _desktopCodexPlanType, _codexDesktopManager.GetVaultStatus(), busy: false);
+
+            _trayIcon.BalloonTipTitle = result.Success ? "桌面端快照已保存" : "保存快照失败";
+            _trayIcon.BalloonTipText = result.Message;
+            _trayIcon.ShowBalloonTip(6000);
+            if (!result.Success)
+            {
+                IWin32Window? msgOwner = ownerForm is { IsDisposed: false, Visible: true } ? ownerForm : null;
+                MessageBox.Show(msgOwner, result.Message, "Codex 桌面端快照", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        finally
+        {
+            _switchingDesktopCodex = false;
+        }
+    }
+
+    private async Task SwitchCodexDesktopAsync(int targetSlot, bool forceRebind, SettingsForm? ownerForm)
+    {
+        if (_switchingDesktopCodex || _switchingCodexAccount || _switchingAccount || _exiting)
+            return;
+
+        IWin32Window? msgOwner = ownerForm is { IsDisposed: false, Visible: true } ? ownerForm : null;
+
+        // Safety guard: check if Codex Desktop App currently has an active task
+        try
+        {
+            CodexActivityState desktopState = await _activityMonitorDesktop.SampleAsync(DateTimeOffset.UtcNow, _lifetimeCancellation.Token);
+            if (desktopState == CodexActivityState.Working)
+            {
+                DialogResult confirm = MessageBox.Show(
+                    msgOwner,
+                    "检测到 Codex 桌面端当前正在执行任务。\n现在切换将关闭桌面端并中断当前回复，是否仍要强制切换？",
+                    "Codex 桌面端正在运行",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+                if (confirm != DialogResult.Yes)
+                    return;
+            }
+        }
+        catch { }
+
+        _switchingDesktopCodex = true;
+        try
+        {
+            CodexDesktopVaultStatus vault = _codexDesktopManager.GetVaultStatus();
+            CodexDesktopSlotInfo slotInfo = targetSlot == 2 ? vault.Slot2 : vault.Slot1;
+            ownerForm?.UpdateCodexDesktopStatus(_desktopCodexEmail, _desktopCodexPlanType, vault, busy: true);
+
+            if (slotInfo.HasSnapshot && !forceRebind)
+            {
+                CodexDesktopSwitchResult res = await _codexDesktopManager.SwitchDesktopToSlotAsync(
+                    targetSlot, _desktopCodexEmail, _desktopCodexPlanType, onStatus: null, _lifetimeCancellation.Token);
+                _desktopAuthWriteTimeUtc = DateTime.MinValue;
+                if (res.Success)
+                    await RefreshDesktopAccountInfoNowAsync(_lifetimeCancellation.Token);
+                ownerForm?.UpdateCodexDesktopStatus(_desktopCodexEmail, _desktopCodexPlanType, _codexDesktopManager.GetVaultStatus(), busy: false);
+
+                _trayIcon.BalloonTipTitle = res.Success ? "Codex 桌面端已切换" : "桌面端切换失败";
+                _trayIcon.BalloonTipText = res.Message;
+                _trayIcon.ShowBalloonTip(7000);
+                if (!res.Success)
+                    MessageBox.Show(msgOwner, res.Message, "Codex 桌面端切号", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            // One-time bind via official browser login scoped to shared ~/.codex
+            CodexAccountConfig targetConfig = targetSlot == 2 ? _settings.CodexAccount2 : _settings.CodexAccount1;
+            if (_codexDesktopManager.HasDesktopCredentials() && string.IsNullOrWhiteSpace(_desktopCodexEmail))
+                await RefreshDesktopAccountInfoNowAsync(_lifetimeCancellation.Token);
+            _codexDesktopManager.SaveBackCurrentDesktopIfKnown(_desktopCodexEmail, _desktopCodexPlanType);
+            await _codexDesktopManager.CloseDesktopAppCleanlyAsync(_lifetimeCancellation.Token);
+
+            CodexSwitchResult? loginResult = null;
+            using var dialog = new CodexSwitchDialog(_settings, targetConfig, targetSlot, codexHome: null);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+                _lifetimeCancellation.Token, dialog.UserCancellationToken);
+
+            Task<CodexSwitchResult> loginTask = Task.Run(async () =>
+                await _codexSwitcher.SwitchToAccountAsync(
+                    targetConfig,
+                    targetSlot,
+                    codexHome: null,
+                    onStatus: dialog.SetStatus,
+                    onAuthUrl: dialog.SetAuthUrl,
+                    linkedCts.Token), CancellationToken.None);
+
+            dialog.Shown += (_, _) =>
+            {
+                _ = loginTask.ContinueWith(_ => dialog.CompleteAndClose(), TaskScheduler.Default);
+            };
+            dialog.Show();
+
+            try
+            {
+                loginResult = await loginTask;
+            }
+            catch (OperationCanceledException)
+            {
+                loginResult = new CodexSwitchResult(false, "已取消绑定。", false);
+            }
+            finally
+            {
+                dialog.CompleteAndClose();
+            }
+
+            if (loginResult is { Success: true })
+            {
+                _desktopAuthWriteTimeUtc = DateTime.MinValue;
+                await RefreshDesktopAccountInfoNowAsync(_lifetimeCancellation.Token);
+                _codexDesktopManager.CaptureCurrentDesktopToSlot(targetSlot, _desktopCodexEmail, _desktopCodexPlanType);
+                bool relaunched = _codexDesktopManager.LaunchDesktopApp();
+                ownerForm?.UpdateCodexDesktopStatus(_desktopCodexEmail, _desktopCodexPlanType, _codexDesktopManager.GetVaultStatus(), busy: false);
+
+                string who = !string.IsNullOrWhiteSpace(_desktopCodexEmail) ? _desktopCodexEmail! : $"槽位 {targetSlot}";
+                string msg = relaunched
+                    ? $"已绑定 {who} 到桌面槽位 {targetSlot}，共享 ~/.codex 桌面端已重新启动。"
+                    : $"已绑定 {who} 到桌面槽位 {targetSlot}（请手动打开 Codex 桌面端）。";
+                _trayIcon.BalloonTipTitle = "Codex 桌面端绑定成功";
+                _trayIcon.BalloonTipText = msg;
+                _trayIcon.ShowBalloonTip(8000);
+            }
+            else
+            {
+                ownerForm?.UpdateCodexDesktopStatus(_desktopCodexEmail, _desktopCodexPlanType, _codexDesktopManager.GetVaultStatus(), busy: false);
+                if (loginResult is not null && !dialog.UserCancellationToken.IsCancellationRequested)
+                    MessageBox.Show(msgOwner, loginResult.Message, $"绑定 Codex 桌面槽位 {targetSlot}", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        finally
+        {
+            _switchingDesktopCodex = false;
+        }
     }
 
     private async Task RefreshActivityAsync()
@@ -1233,16 +1415,6 @@ public sealed class UsageMonitorContext : ApplicationContext
         SetCompactBarVisible(!_settings.ShowCompactBar);
     }
 
-    private void ToggleResetTimeDisplay()
-    {
-        _settings.ResetTimeDisplayMode = _settings.ResetTimeDisplayMode == ResetTimeDisplayMode.None
-            ? ResetTimeDisplayMode.All
-            : ResetTimeDisplayMode.None;
-        SettingsStore.Save(_settings);
-        _compactBar.Apply(_settings, _snapshot, _systemSnapshot);
-        DiscardPreparedSettingsForm();
-    }
-
     private void SetCompactBarVisible(bool visible)
     {
         _settings.ShowCompactBar = visible;
@@ -1267,6 +1439,7 @@ public sealed class UsageMonitorContext : ApplicationContext
         form.UpdateCodexAccountsStatus(
             _activeCodexEmail, _activeCodexPlanType, _client.HasStoredCredentials(),
             _secondaryCodexEmail, _secondaryCodexPlanType, _clientSecondary.HasStoredCredentials());
+        form.UpdateCodexDesktopStatus(_desktopCodexEmail, _desktopCodexPlanType, _codexDesktopManager.GetVaultStatus());
         form.UpdateActiveAntigravityEmail(_activeAntigravityEmail);
         form.WindowState = FormWindowState.Normal;
         UpdateSettingsManagementState(form);
@@ -1345,6 +1518,23 @@ public sealed class UsageMonitorContext : ApplicationContext
         return form is { IsDisposed: false } ? form : CreateSettingsForm();
     }
 
+    private void SyncCodexPathFromSettingsForm(SettingsForm form)
+    {
+        _settings.CodexAccount1 = form.Result.CodexAccount1.Copy();
+        _settings.CodexAccount2 = form.Result.CodexAccount2.Copy();
+        string newCodexExe = string.IsNullOrWhiteSpace(form.Result.CodexExecutable) ? "codex" : form.Result.CodexExecutable.Trim();
+        if (!string.Equals(_settings.CodexExecutable, newCodexExe, StringComparison.OrdinalIgnoreCase))
+        {
+            _settings.CodexExecutable = newCodexExe;
+            _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            _clientSecondary.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            _client = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount1.ResolveCodexHomeDir(1));
+            _clientSecondary = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount2.ResolveCodexHomeDir(2));
+            _codexSwitcher = new CodexAccountSwitcher(_settings.CodexExecutable);
+        }
+        try { SettingsStore.Save(_settings); } catch { }
+    }
+
     private SettingsForm CreateSettingsForm()
     {
         var form = new SettingsForm(_settings);
@@ -1362,6 +1552,7 @@ public sealed class UsageMonitorContext : ApplicationContext
                 _activeCodexEmail, _activeCodexPlanType, _client.HasStoredCredentials(),
                 _secondaryCodexEmail, _secondaryCodexPlanType, _clientSecondary.HasStoredCredentials(),
                 checking: true);
+            form.UpdateCodexDesktopStatus(_desktopCodexEmail, _desktopCodexPlanType, _codexDesktopManager.GetVaultStatus(), busy: true);
 
             Task<(string? Email, string? PlanType)> t1 = _client.HasStoredCredentials()
                 ? _client.RefreshAccountInfoAsync(_lifetimeCancellation.Token)
@@ -1369,7 +1560,8 @@ public sealed class UsageMonitorContext : ApplicationContext
             Task<(string? Email, string? PlanType)> t2 = _clientSecondary.HasStoredCredentials()
                 ? _clientSecondary.RefreshAccountInfoAsync(_lifetimeCancellation.Token)
                 : Task.FromResult<(string?, string?)>((null, null));
-            await Task.WhenAll(t1, t2);
+            Task td = RefreshDesktopAccountInfoNowAsync(_lifetimeCancellation.Token);
+            await Task.WhenAll(t1, t2, td);
 
             var r1 = await t1;
             var r2 = await t2;
@@ -1382,23 +1574,27 @@ public sealed class UsageMonitorContext : ApplicationContext
                 _activeCodexEmail, _activeCodexPlanType, _client.HasStoredCredentials(),
                 _secondaryCodexEmail, _secondaryCodexPlanType, _clientSecondary.HasStoredCredentials(),
                 checking: false);
+            form.UpdateCodexDesktopStatus(_desktopCodexEmail, _desktopCodexPlanType, _codexDesktopManager.GetVaultStatus(), busy: false);
             await RefreshAsync(manual: true);
+        };
+        form.SwitchCodexDesktopRequested += slot =>
+        {
+            SyncCodexPathFromSettingsForm(form);
+            _ = SwitchCodexDesktopAsync(slot, forceRebind: false, ownerForm: form);
+        };
+        form.RebindCodexDesktopRequested += slot =>
+        {
+            SyncCodexPathFromSettingsForm(form);
+            _ = SwitchCodexDesktopAsync(slot, forceRebind: true, ownerForm: form);
+        };
+        form.CaptureCodexDesktopRequested += slot =>
+        {
+            SyncCodexPathFromSettingsForm(form);
+            _ = CaptureCurrentDesktopToSlotAsync(slot, ownerForm: form);
         };
         form.SwitchCodexAccountRequested += slot =>
         {
-            _settings.CodexAccount1 = form.Result.CodexAccount1.Copy();
-            _settings.CodexAccount2 = form.Result.CodexAccount2.Copy();
-            string newCodexExe = string.IsNullOrWhiteSpace(form.Result.CodexExecutable) ? "codex" : form.Result.CodexExecutable.Trim();
-            if (!string.Equals(_settings.CodexExecutable, newCodexExe, StringComparison.OrdinalIgnoreCase))
-            {
-                _settings.CodexExecutable = newCodexExe;
-                _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                _clientSecondary.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                _client = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount1.ResolveCodexHomeDir(1));
-                _clientSecondary = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount2.ResolveCodexHomeDir(2));
-                _codexSwitcher = new CodexAccountSwitcher(_settings.CodexExecutable);
-            }
-            try { SettingsStore.Save(_settings); } catch { }
+            SyncCodexPathFromSettingsForm(form);
             _ = SwitchCodexAccountAsync(slot, ownerForm: form);
         };
         form.LogoutCodexAccountRequested += slot =>

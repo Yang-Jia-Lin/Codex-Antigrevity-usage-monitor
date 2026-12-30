@@ -34,6 +34,13 @@ public sealed partial class SettingsForm : Form
     private string? _secondaryCodexPlanType;
     private bool _codex2SignedIn;
     private bool _checkingCodexStatus;
+    private string? _desktopCodexEmail;
+    private string? _desktopCodexPlanType;
+    private CodexDesktopVaultStatus _desktopVaultStatus = new(
+        new CodexDesktopSlotInfo(false, null, null, null),
+        new CodexDesktopSlotInfo(false, null, null, null),
+        null);
+    private bool _desktopCodexBusy;
     private int _accountsPlatformIndex; // 0 = Codex, 1 = Antigravity
     private string? _activeAntigravityEmail;
     private bool _checkingAntigravityStatus;
@@ -67,6 +74,15 @@ public sealed partial class SettingsForm : Form
     private BufferedFlowLayoutPanel _agyAccountsPanel = null!;
     private readonly Label _codexActiveStatusLabel = new() { AutoSize = true };
     private readonly SettingsButton _refreshCodexStatusBtn = new() { AutoSize = true };
+    private readonly Label _codexDesktopActiveLabel = new() { AutoSize = true };
+    private readonly SettingsButton _refreshCodexDesktopBtn = new() { AutoSize = true };
+    private readonly Label _codexDesktopSlot1Label = new() { AutoSize = true, AutoEllipsis = true };
+    private readonly Label _codexDesktopSlot2Label = new() { AutoSize = true, AutoEllipsis = true };
+    private readonly SettingsButton _codexDesktopSlot1PrimaryBtn = new() { AutoSize = true };
+    private readonly SettingsButton _codexDesktopSlot1SecondaryBtn = new() { AutoSize = true };
+    private readonly SettingsButton _codexDesktopSlot2PrimaryBtn = new() { AutoSize = true };
+    private readonly SettingsButton _codexDesktopSlot2SecondaryBtn = new() { AutoSize = true };
+    private readonly Label _codexDesktopHintLabel = new() { AutoSize = true };
     private readonly Label _codex1StatusBadge = new() { AutoSize = true };
     private readonly Label _codex2StatusBadge = new() { AutoSize = true };
     private readonly TextBox _codex1Label = new() { Width = 140 };
@@ -158,6 +174,9 @@ public sealed partial class SettingsForm : Form
     public event Action<int>? SwitchCodexAccountRequested;
     public event Action<int>? LogoutCodexAccountRequested;
     public event EventHandler? RefreshCodexStatusRequested;
+    public event Action<int>? SwitchCodexDesktopRequested;
+    public event Action<int>? CaptureCodexDesktopRequested;
+    public event Action<int>? RebindCodexDesktopRequested;
     public event Action<int>? SwitchAntigravityAccountRequested;
     public event EventHandler? RefreshAntigravityStatusRequested;
 
@@ -367,6 +386,47 @@ public sealed partial class SettingsForm : Form
             Padding = Padding.Empty
         };
         content.Controls.Add(_codexAccountsPanel);
+
+        // Desktop App shared-data switcher card (isolated vault vs monitor ~/.codex-1 / ~/.codex-2)
+        FlowLayoutPanel desktopRows = CreateSection(_codexAccountsPanel, "CodexDesktopSection");
+        _codexDesktopActiveLabel.Margin = new Padding(0, 0, 0, 4);
+        _codexDesktopActiveLabel.Font = new Font(Font, FontStyle.Bold);
+        SetLocalizationKey(_refreshCodexDesktopBtn, "RefreshStatusAction");
+        _refreshCodexDesktopBtn.Padding = new Padding(12, 6, 12, 6);
+        desktopRows.Controls.Add(MakeRowControl(_codexDesktopActiveLabel, _refreshCodexDesktopBtn));
+
+        var desk1ActionStrip = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        _codexDesktopSlot1PrimaryBtn.Padding = new Padding(12, 6, 12, 6);
+        _codexDesktopSlot1SecondaryBtn.Padding = new Padding(10, 6, 10, 6);
+        _codexDesktopSlot1SecondaryBtn.Margin = new Padding(8, 0, 0, 0);
+        desk1ActionStrip.Controls.AddRange([_codexDesktopSlot1PrimaryBtn, _codexDesktopSlot1SecondaryBtn]);
+        desktopRows.Controls.Add(MakeRowControl(_codexDesktopSlot1Label, desk1ActionStrip));
+
+        var desk2ActionStrip = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        _codexDesktopSlot2PrimaryBtn.Padding = new Padding(12, 6, 12, 6);
+        _codexDesktopSlot2SecondaryBtn.Padding = new Padding(10, 6, 10, 6);
+        _codexDesktopSlot2SecondaryBtn.Margin = new Padding(8, 0, 0, 0);
+        desk2ActionStrip.Controls.AddRange([_codexDesktopSlot2PrimaryBtn, _codexDesktopSlot2SecondaryBtn]);
+        desktopRows.Controls.Add(MakeRowControl(_codexDesktopSlot2Label, desk2ActionStrip));
+
+        _codexDesktopHintLabel.Font = new Font(Font.FontFamily, Math.Max(7.5f, Font.Size - 1.3f));
+        _codexDesktopHintLabel.Margin = new Padding(0, 8, 0, 2);
+        SetLocalizationKey(_codexDesktopHintLabel, "CodexDesktopHint");
+        desktopRows.Controls.Add(_codexDesktopHintLabel);
 
         FlowLayoutPanel codexStatusRows = CreateSection(_codexAccountsPanel, "CodexStatusSection");
         _codexActiveStatusLabel.Margin = new Padding(0, 0, 0, 6);
@@ -665,6 +725,11 @@ public sealed partial class SettingsForm : Form
         _codex2Label.TextChanged += (_, _) => { if (!_loadingControls) { _draft.CodexAccount2.Label = _codex2Label.Text.Trim(); RefreshOrderList(); RaisePreview(); } };
         _codex2Email.TextChanged += (_, _) => { if (!_loadingControls) { _draft.CodexAccount2.Email = _codex2Email.Text.Trim(); RefreshAccountStatusVisuals(); } };
         _refreshCodexStatusBtn.Click += (_, _) => RefreshCodexStatusRequested?.Invoke(this, EventArgs.Empty);
+        _refreshCodexDesktopBtn.Click += (_, _) => RefreshCodexStatusRequested?.Invoke(this, EventArgs.Empty);
+        _codexDesktopSlot1PrimaryBtn.Click += (_, _) => OnDesktopSlotPrimaryClick(1);
+        _codexDesktopSlot1SecondaryBtn.Click += (_, _) => OnDesktopSlotSecondaryClick(1);
+        _codexDesktopSlot2PrimaryBtn.Click += (_, _) => OnDesktopSlotPrimaryClick(2);
+        _codexDesktopSlot2SecondaryBtn.Click += (_, _) => OnDesktopSlotSecondaryClick(2);
         _codex1SwitchBtn.Click += (_, _) =>
         {
             SyncAccountTextFieldsToDraft();
@@ -1114,6 +1179,53 @@ public sealed partial class SettingsForm : Form
         return match?.FriendlyLabel ?? profileDir;
     }
 
+    public void UpdateCodexDesktopStatus(
+        string? activeEmail,
+        string? activePlan,
+        CodexDesktopVaultStatus vault,
+        bool busy = false)
+    {
+        if (IsDisposed) return;
+        void Apply()
+        {
+            _desktopCodexEmail = string.IsNullOrWhiteSpace(activeEmail) ? null : activeEmail.Trim();
+            _desktopCodexPlanType = string.IsNullOrWhiteSpace(activePlan) ? null : activePlan.Trim();
+            _desktopVaultStatus = vault;
+            _desktopCodexBusy = busy;
+            _refreshCodexDesktopBtn.Enabled = !busy;
+            RefreshAccountStatusVisuals();
+        }
+        if (IsHandleCreated && InvokeRequired)
+        {
+            try { BeginInvoke(Apply); } catch { }
+            return;
+        }
+        Apply();
+    }
+
+    private void OnDesktopSlotPrimaryClick(int slot)
+    {
+        CodexDesktopSlotInfo info = slot == 2 ? _desktopVaultStatus.Slot2 : _desktopVaultStatus.Slot1;
+        bool isCurrent = info.HasSnapshot
+            && !string.IsNullOrWhiteSpace(_desktopCodexEmail)
+            && !string.IsNullOrWhiteSpace(info.Email)
+            && string.Equals(_desktopCodexEmail.Trim(), info.Email.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        if (isCurrent)
+            CaptureCodexDesktopRequested?.Invoke(slot);
+        else
+            SwitchCodexDesktopRequested?.Invoke(slot);
+    }
+
+    private void OnDesktopSlotSecondaryClick(int slot)
+    {
+        CodexDesktopSlotInfo info = slot == 2 ? _desktopVaultStatus.Slot2 : _desktopVaultStatus.Slot1;
+        if (info.HasSnapshot)
+            RebindCodexDesktopRequested?.Invoke(slot);
+        else
+            CaptureCodexDesktopRequested?.Invoke(slot);
+    }
+
     public void UpdateCodexAccountsStatus(
         string? email1, string? plan1, bool signedIn1,
         string? email2, string? plan2, bool signedIn2,
@@ -1165,6 +1277,95 @@ public sealed partial class SettingsForm : Form
         }
         StyleSegment(_accountsCodexTabBtn, _accountsPlatformIndex == 0);
         StyleSegment(_accountsAgyTabBtn, _accountsPlatformIndex == 1);
+
+        // Codex Desktop shared-data switcher card visuals
+        _codexDesktopHintLabel.ForeColor = muted;
+        if (_desktopCodexBusy)
+        {
+            _codexDesktopActiveLabel.Text = L("○ 正在处理 Codex 桌面端账号…", "○ Updating Codex Desktop account…");
+            _codexDesktopActiveLabel.ForeColor = muted;
+        }
+        else if (!string.IsNullOrWhiteSpace(_desktopCodexEmail))
+        {
+            string planPart = string.IsNullOrWhiteSpace(_desktopCodexPlanType)
+                ? ""
+                : $" ({char.ToUpperInvariant(_desktopCodexPlanType[0])}{_desktopCodexPlanType[1..]})";
+            _codexDesktopActiveLabel.Text = L($"● 当前桌面端：{_desktopCodexEmail}{planPart}", $"● Desktop active: {_desktopCodexEmail}{planPart}");
+            _codexDesktopActiveLabel.ForeColor = activeGreen;
+        }
+        else
+        {
+            _codexDesktopActiveLabel.Text = L("○ 桌面端未登录（~/.codex）", "○ Desktop signed out (~/.codex)");
+            _codexDesktopActiveLabel.ForeColor = muted;
+        }
+
+        void ApplyDesktopSlot(int slot, Label label, SettingsButton primaryBtn, SettingsButton secondaryBtn, CodexDesktopSlotInfo info)
+        {
+            bool isCurrent = info.HasSnapshot
+                && !string.IsNullOrWhiteSpace(_desktopCodexEmail)
+                && !string.IsNullOrWhiteSpace(info.Email)
+                && string.Equals(_desktopCodexEmail.Trim(), info.Email.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            bool desktopMatchesOtherSlot = false;
+            if (!info.HasSnapshot && !string.IsNullOrWhiteSpace(_desktopCodexEmail))
+            {
+                CodexDesktopSlotInfo other = slot == 2 ? _desktopVaultStatus.Slot1 : _desktopVaultStatus.Slot2;
+                desktopMatchesOtherSlot = other.HasSnapshot
+                    && !string.IsNullOrWhiteSpace(other.Email)
+                    && string.Equals(_desktopCodexEmail.Trim(), other.Email.Trim(), StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (isCurrent)
+            {
+                label.Text = L($"● 槽位 {slot} · {info.Email}", $"● Slot {slot} · {info.Email}");
+                label.ForeColor = activeGreen;
+                primaryBtn.Text = L("更新快照", "Refresh");
+                primaryBtn.BackColor = _currentEditorBg;
+                primaryBtn.ForeColor = _currentForeground;
+                primaryBtn.Accent = _currentAccent;
+                secondaryBtn.Text = L("重绑", "Rebind");
+                secondaryBtn.Visible = true;
+            }
+            else if (info.HasSnapshot)
+            {
+                string who = !string.IsNullOrWhiteSpace(info.Email) ? info.Email! : L("已保存快照", "Saved");
+                label.Text = L($"○ 槽位 {slot} · {who}", $"○ Slot {slot} · {who}");
+                label.ForeColor = _currentForeground;
+                primaryBtn.Text = L("切换并重启", "Switch");
+                primaryBtn.BackColor = _currentAccent;
+                primaryBtn.ForeColor = accentText;
+                primaryBtn.Accent = _currentForeground;
+                secondaryBtn.Text = L("重绑", "Rebind");
+                secondaryBtn.Visible = true;
+            }
+            else
+            {
+                label.Text = L($"○ 槽位 {slot} · 未绑定快照", $"○ Slot {slot} · Not bound");
+                label.ForeColor = muted;
+                primaryBtn.Text = L("登录并绑定", "Bind");
+                primaryBtn.BackColor = _currentEditorBg;
+                primaryBtn.ForeColor = _currentForeground;
+                primaryBtn.Accent = _currentAccent;
+                bool canCaptureCurrent = !string.IsNullOrWhiteSpace(_desktopCodexEmail) && !desktopMatchesOtherSlot;
+                secondaryBtn.Text = L("保存当前登录", "Save current");
+                secondaryBtn.BackColor = _currentAccent;
+                secondaryBtn.ForeColor = accentText;
+                secondaryBtn.Accent = _currentForeground;
+                secondaryBtn.Visible = canCaptureCurrent;
+            }
+            if (secondaryBtn.Visible && info.HasSnapshot)
+            {
+                secondaryBtn.BackColor = _currentEditorBg;
+                secondaryBtn.ForeColor = _currentForeground;
+                secondaryBtn.Accent = _currentAccent;
+            }
+            primaryBtn.Enabled = !_desktopCodexBusy;
+            secondaryBtn.Enabled = !_desktopCodexBusy;
+            primaryBtn.Invalidate();
+            secondaryBtn.Invalidate();
+        }
+        ApplyDesktopSlot(1, _codexDesktopSlot1Label, _codexDesktopSlot1PrimaryBtn, _codexDesktopSlot1SecondaryBtn, _desktopVaultStatus.Slot1);
+        ApplyDesktopSlot(2, _codexDesktopSlot2Label, _codexDesktopSlot2PrimaryBtn, _codexDesktopSlot2SecondaryBtn, _desktopVaultStatus.Slot2);
 
         // Codex dual-live status summary bar
         if (_checkingCodexStatus)
@@ -1363,6 +1564,10 @@ public sealed partial class SettingsForm : Form
                 tab.Font = uiFont;
             _aboutTitle.Font = new Font(UiFontFamilyName(), Math.Max(11f, 15f * z), FontStyle.Bold);
             _codexActiveStatusLabel.Font = new Font(UiFontFamilyName(), Math.Max(8f, 10f * z), FontStyle.Bold);
+            _codexDesktopActiveLabel.Font = new Font(UiFontFamilyName(), Math.Max(8f, 10f * z), FontStyle.Bold);
+            _codexDesktopSlot1Label.Font = new Font(UiFontFamilyName(), Math.Max(7.5f, 9.5f * z));
+            _codexDesktopSlot2Label.Font = new Font(UiFontFamilyName(), Math.Max(7.5f, 9.5f * z));
+            _codexDesktopHintLabel.Font = new Font(UiFontFamilyName(), Math.Max(7f, 8.3f * z));
             _codex1StatusBadge.Font = new Font(UiFontFamilyName(), Math.Max(7.5f, 9.5f * z), FontStyle.Bold);
             _codex2StatusBadge.Font = new Font(UiFontFamilyName(), Math.Max(7.5f, 9.5f * z), FontStyle.Bold);
             _agyActiveStatusLabel.Font = new Font(UiFontFamilyName(), Math.Max(8f, 10f * z), FontStyle.Bold);
@@ -1685,7 +1890,9 @@ public sealed partial class SettingsForm : Form
         "SourceAgyAccount2" => L("启用 Antigravity 账号 2（双号同屏）", "Enable Antigravity Account 2 (dual bar)"),
         "SourceAgy2Gemini" => L("账号 2 · 显示 Gemini（5H / WK）", "Account 2 · Show Gemini (5H / WK)"),
         "SourceAgy2Claude" => L("账号 2 · 显示 Claude（5H / WK）", "Account 2 · Show Claude (5H / WK)"),
-        "CodexStatusSection" => L("双独立后台状态", "Dual Live Codex Status"),
+        "CodexDesktopSection" => L("Codex 桌面端切号（共享 ~/.codex）", "Codex Desktop Switcher (Shared ~/.codex)"),
+        "CodexDesktopHint" => L("唯一 ~/.codex：对话、记忆、技能与配置全共享，与下方监控凭证独立不冲突。", "Single ~/.codex: history, memory, skills & config shared; isolated from monitor tokens."),
+        "CodexStatusSection" => L("双独立后台状态（监控专用）", "Dual Live Monitor Status"),
         "CodexAccount1Section" => L("Codex 账号 1（独立 ~/.codex-1）", "Codex Account 1 (isolated ~/.codex-1)"),
         "CodexAccount2Section" => L("Codex 账号 2（独立 ~/.codex-2）", "Codex Account 2 (isolated ~/.codex-2)"),
         "CodexEmailRow" => L("备注邮箱（可选）", "Email label (optional)"),
