@@ -320,7 +320,7 @@ internal sealed class ProviderHoverPopup : Form
                 ({ Length: > 0 } e, { Length: > 0 } p) => $"{e} · {p}",
                 ({ Length: > 0 } e, _) => e,
                 (_, { Length: > 0 } p) => p,
-                _ => dual ? (slot == 2 ? "~/.codex-2" : "~/.codex") : null
+                _ => dual ? (slot == 2 ? "~/.codex-2" : "~/.codex-1") : null
             };
 
             QuotaWindow? w5h = rawSnap is not null ? rawSnap.FiveHour : fallback5h;
@@ -328,10 +328,19 @@ internal sealed class ProviderHoverPopup : Form
             bool isCached = rawSnap is { IsCached: true };
             bool hasQuota = rawSnap?.HasAnyQuota == true || (slot == 1 && (w5h is not null || wWk is not null));
             bool notSignedIn = !hasQuota && !string.IsNullOrWhiteSpace(rawSnap?.Error) && rawSnap!.Error!.Contains("尚未登录", StringComparison.Ordinal);
+            bool isDuplicateEmail = dual
+                && !string.IsNullOrWhiteSpace(snapshot.ActiveCodexEmail)
+                && !string.IsNullOrWhiteSpace(snapshot.SecondaryCodexEmail)
+                && string.Equals(snapshot.ActiveCodexEmail.Trim(), snapshot.SecondaryCodexEmail.Trim(), StringComparison.OrdinalIgnoreCase);
 
             string badgeText;
             Color badgeDot;
-            if (!dual && !isCached)
+            if (isDuplicateEmail && !isCached && hasQuota)
+            {
+                badgeText = zh ? "⚠ 重复账号" : "⚠ Duplicate";
+                badgeDot = Color.FromArgb(251, 191, 36);
+            }
+            else if (!dual && !isCached)
             {
                 string stateKey = activityState switch
                 {

@@ -33,7 +33,7 @@ internal sealed class CodexAccountSwitcher
         CancellationToken cancellationToken)
     {
         string resolved = CodexAppServerClient.ResolveExecutable(_executable);
-        bool desktopRunning = slot == 1 && IsDesktopAppRunning();
+        bool desktopRunning = IsDefaultSystemHome(codexHome) && IsDesktopAppRunning();
         string displayName = target.DisplayName(slot);
         string homeDesc = string.IsNullOrWhiteSpace(codexHome) ? "~/.codex" : Path.GetFileName(codexHome.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
 
@@ -167,12 +167,12 @@ internal sealed class CodexAccountSwitcher
             // Readers finished or closed.
         }
 
-        desktopRunning = slot == 1 && IsDesktopAppRunning();
+        desktopRunning = IsDefaultSystemHome(codexHome) && IsDesktopAppRunning();
         if (process.ExitCode == 0)
         {
             string msg = desktopRunning
                 ? $"Codex「{displayName}」({homeDesc}) 登录成功。检测到 Codex 桌面版正在运行，如需同步主号请手头任务结束后重启桌面版。"
-                : $"Codex「{displayName}」({homeDesc}) 登录成功，正在启动独立后台实时刷新。";
+                : $"Codex「{displayName}」({homeDesc}) 登录成功（与桌面端相互独立），正在启动后台实时刷新。";
             return new CodexSwitchResult(true, msg, desktopRunning, capturedAuthUrl);
         }
 
@@ -201,9 +201,25 @@ internal sealed class CodexAccountSwitcher
             cancellationToken).ConfigureAwait(false);
 
         if (exitCode == 0 || output.Contains("not logged in", StringComparison.OrdinalIgnoreCase))
-            return new CodexSwitchResult(true, $"已退出 Codex「{displayName}」({homeDesc}) 登录。", slot == 1 && IsDesktopAppRunning());
+            return new CodexSwitchResult(true, $"已退出 Codex「{displayName}」({homeDesc}) 登录。", IsDefaultSystemHome(codexHome) && IsDesktopAppRunning());
 
-        return new CodexSwitchResult(false, ExtractErrorSummary(output, exitCode), slot == 1 && IsDesktopAppRunning());
+        return new CodexSwitchResult(false, ExtractErrorSummary(output, exitCode), IsDefaultSystemHome(codexHome) && IsDesktopAppRunning());
+    }
+
+    private static bool IsDefaultSystemHome(string? codexHome)
+    {
+        if (string.IsNullOrWhiteSpace(codexHome))
+            return true;
+        try
+        {
+            string configured = Path.GetFullPath(codexHome.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string systemDefault = Path.GetFullPath(CodexAccountConfig.DefaultSystemCodexHome()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return string.Equals(configured, systemDefault, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static string ExtractErrorSummary(string rawOutput, int exitCode)

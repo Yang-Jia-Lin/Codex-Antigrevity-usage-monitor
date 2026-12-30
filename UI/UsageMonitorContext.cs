@@ -23,8 +23,9 @@ public sealed class UsageMonitorContext : ApplicationContext
     private readonly SystemUsageMonitor _systemMonitor = new();
     private readonly UpdateService _updateService = new();
     private readonly QuotaNotificationTracker _quotaNotifications = new();
-    private readonly CodexActivityMonitor _activityMonitor = new();
+    private readonly CodexActivityMonitor _activityMonitor;
     private CodexActivityMonitor _activityMonitorSecondary;
+    private readonly CodexActivityMonitor _activityMonitorDesktop;
     private readonly AntigravityActivityMonitor _agyActivityMonitor = new();
     private readonly ResetRefreshGate _resetRefreshGate = new();
     private readonly CancellationTokenSource _lifetimeCancellation = new();
@@ -38,6 +39,9 @@ public sealed class UsageMonitorContext : ApplicationContext
     private string? _activeCodexPlanType;
     private string? _secondaryCodexEmail;
     private string? _secondaryCodexPlanType;
+    private string? _desktopCodexEmail;
+    private DateTime _desktopAuthWriteTimeUtc = DateTime.MinValue;
+    private int _desktopEmailProbeInFlight;
     private AntigravityUsageSnapshot _antigravitySnapshot = AntigravityUsageSnapshot.Empty;
     private AntigravityUsageSnapshot _antigravitySecondarySnapshot = AntigravityUsageSnapshot.Empty;
     private string? _activeAntigravityEmail;
@@ -84,9 +88,11 @@ public sealed class UsageMonitorContext : ApplicationContext
         _settings = settingsLoad.Settings;
         Localization.CurrentLanguage = _settings.Language;
         _ = Task.Run(Localization.WarmCache);
-        _client = new CodexAppServerClient(_settings.CodexExecutable);
+        _client = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount1.ResolveCodexHomeDir(1));
         _clientSecondary = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount2.ResolveCodexHomeDir(2));
+        _activityMonitor = new CodexActivityMonitor(Path.Combine(_client.EffectiveCodexHome, "sessions"));
         _activityMonitorSecondary = new CodexActivityMonitor(Path.Combine(_clientSecondary.EffectiveCodexHome, "sessions"));
+        _activityMonitorDesktop = new CodexActivityMonitor(Path.Combine(CodexAccountConfig.DefaultSystemCodexHome(), "sessions"));
         _codexSwitcher = new CodexAccountSwitcher(_settings.CodexExecutable);
         _agyClient = new AntigravityUsageClient(_settings.AgyExecutable);
         _agySwitcher = new AntigravityAccountSwitcher(_settings.AgyExecutable);
@@ -299,7 +305,7 @@ public sealed class UsageMonitorContext : ApplicationContext
             UsageSnapshot? codex2Snapshot = codex2Task is not null ? await codex2Task : null;
             ClaudeCodeUsageSnapshot ccSnapshot = await ccTask;
 
-            // --- Slot 1 (default ~/.codex) ---
+            // --- Slot 1 (isolated ~/.codex-1) ---
             if (!wantCodex)
             {
                 _client.StopForIdleOrLogout();
@@ -630,10 +636,11 @@ public sealed class UsageMonitorContext : ApplicationContext
             return;
 
         CodexAccountConfig target = slot == 2 ? _settings.CodexAccount2 : _settings.CodexAccount1;
-        string homeDesc = slot == 2 ? "~/.codex-2" : "~/.codex";
+        string codexHome = target.ResolveCodexHomeDir(slot);
+        string homeDesc = "~/" + Path.GetFileName(codexHome.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         DialogResult confirm = MessageBox.Show(
             ownerForm,
-            $"确定要退出 Codex 账号 {slot}（{target.DisplayName(slot)} · {homeDesc}）的登录吗？\n另一个 Codex 账号不受影响。",
+            $"确定要退出 Codex 账号 {slot}（{target.DisplayName(slot)} · {homeDesc}）的登录吗？\n另一个 Codex 账号与桌面端均不受影响。",
             "退出 Codex 登录",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Question);
@@ -643,7 +650,6 @@ public sealed class UsageMonitorContext : ApplicationContext
         _switchingCodexAccount = true;
         try
         {
-            string? codexHome = target.ResolveCodexHomeDir(slot);
             CodexSwitchResult result = await _codexSwitcher.LogoutAccountAsync(target, slot, codexHome, _lifetimeCancellation.Token);
             if (slot == 2)
             {
@@ -907,6 +913,98 @@ public sealed class UsageMonitorContext : ApplicationContext
             _ = RefreshAsync(manual: false);
     }
 
+    internal static CodexActivityState MergeActivity(CodexActivityState a, CodexActivityState b)
+    {
+        static int Priority(CodexActivityState s) => s switch
+        {
+            CodexActivityState.Working => 3,
+            CodexActivityState.Interrupted => 2,
+            CodexActivityState.Completed => 1,
+            _ => 0
+        };
+        return Priority(a) >= Priority(b) ? a : b;
+    }
+
+    internal static (CodexActivityState Codex1, CodexActivityState Codex2) RouteDesktopActivity(
+        CodexActivityState slot1,
+        CodexActivityState slot2,
+        CodexActivityState desktop,
+        string? desktopEmail,
+        string? slot1Email,
+        string? slot2Email,
+        bool dualEnabled)
+    {
+        if (desktop == CodexActivityState.Unknown)
+            return (slot1, slot2);
+
+        if (!string.IsNullOrWhiteSpace(desktopEmail))
+        {
+            string d = desktopEmail.Trim();
+            bool m1 = !string.IsNullOrWhiteSpace(slot1Email) && string.Equals(d, slot1Email.Trim(), StringComparison.OrdinalIgnoreCase);
+            bool m2 = dualEnabled && !string.IsNullOrWhiteSpace(slot2Email) && string.Equals(d, slot2Email.Trim(), StringComparison.OrdinalIgnoreCase);
+            if (m1 && !m2)
+                return (MergeActivity(slot1, desktop), slot2);
+            if (m2 && !m1)
+                return (slot1, MergeActivity(slot2, desktop));
+            if (m1 && m2)
+                return (MergeActivity(slot1, desktop), MergeActivity(slot2, desktop));
+        }
+
+        if (!dualEnabled)
+            return (MergeActivity(slot1, desktop), slot2);
+
+        return (slot1, slot2);
+    }
+
+    private void TriggerDesktopEmailProbeIfNeeded(CancellationToken ct)
+    {
+        string authPath = Path.Combine(CodexAccountConfig.DefaultSystemCodexHome(), "auth.json");
+        DateTime writeUtc;
+        try
+        {
+            if (!File.Exists(authPath))
+            {
+                _desktopCodexEmail = null;
+                _desktopAuthWriteTimeUtc = DateTime.MinValue;
+                return;
+            }
+            writeUtc = File.GetLastWriteTimeUtc(authPath);
+        }
+        catch
+        {
+            return;
+        }
+
+        if (writeUtc == _desktopAuthWriteTimeUtc && !string.IsNullOrWhiteSpace(_desktopCodexEmail))
+            return;
+        if (writeUtc == _desktopAuthWriteTimeUtc && _desktopAuthWriteTimeUtc != DateTime.MinValue)
+            return;
+        if (Interlocked.CompareExchange(ref _desktopEmailProbeInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                probeCts.CancelAfter(TimeSpan.FromSeconds(10));
+                await using var probe = new CodexAppServerClient(_settings.CodexExecutable, codexHome: null);
+                var (email, _) = await probe.RefreshAccountInfoAsync(probeCts.Token);
+                _desktopCodexEmail = string.IsNullOrWhiteSpace(email) ? null : email.Trim();
+                _desktopAuthWriteTimeUtc = writeUtc;
+            }
+            catch (Exception ex)
+            {
+                _desktopAuthWriteTimeUtc = writeUtc;
+                AppLog.Warning($"Desktop Codex email probe failed: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _desktopEmailProbeInFlight, 0);
+            }
+        });
+    }
+
     private async Task RefreshActivityAsync()
     {
         try
@@ -914,21 +1012,42 @@ public sealed class UsageMonitorContext : ApplicationContext
             DateTimeOffset now = DateTimeOffset.UtcNow;
             CancellationToken ct = _lifetimeCancellation.Token;
 
-            Task<CodexActivityState> codex1Task = _settings.EnableCodex && _client.HasStoredCredentials()
+            bool slot1SignedIn = _settings.EnableCodex && _client.HasStoredCredentials();
+            bool slot2SignedIn = _settings.HasTwoCodexAccountsEnabled() && _clientSecondary.HasStoredCredentials();
+
+            Task<CodexActivityState> codex1Task = slot1SignedIn
                 ? _activityMonitor.SampleAsync(now, ct)
                 : Task.FromResult(CodexActivityState.Unknown);
-            Task<CodexActivityState> codex2Task = _settings.HasTwoCodexAccountsEnabled() && _clientSecondary.HasStoredCredentials()
+            Task<CodexActivityState> codex2Task = slot2SignedIn
                 ? _activityMonitorSecondary.SampleAsync(now, ct)
+                : Task.FromResult(CodexActivityState.Unknown);
+            Task<CodexActivityState> desktopTask = _settings.EnableCodex
+                ? _activityMonitorDesktop.SampleAsync(now, ct)
                 : Task.FromResult(CodexActivityState.Unknown);
             Task<CodexActivityState> agyTask = _settings.HasAnyAntigravityEnabled()
                 ? _agyActivityMonitor.SampleAsync(now, ct)
                 : Task.FromResult(CodexActivityState.Unknown);
 
-            await Task.WhenAll(codex1Task, codex2Task, agyTask);
+            if (_settings.EnableCodex)
+                TriggerDesktopEmailProbeIfNeeded(ct);
+
+            await Task.WhenAll(codex1Task, codex2Task, desktopTask, agyTask);
+            (CodexActivityState finalC1, CodexActivityState finalC2) = RouteDesktopActivity(
+                await codex1Task,
+                await codex2Task,
+                await desktopTask,
+                _desktopCodexEmail,
+                _activeCodexEmail ?? _settings.CodexAccount1.Email,
+                _secondaryCodexEmail ?? _settings.CodexAccount2.Email,
+                _settings.HasTwoCodexAccountsEnabled());
+
+            finalC1 = slot1SignedIn ? finalC1 : CodexActivityState.Unknown;
+            finalC2 = slot2SignedIn ? finalC2 : CodexActivityState.Unknown;
+
             if (!_exiting)
                 _compactBar.UpdateActivities(new ProviderActivityStates(
-                    await codex1Task,
-                    await codex2Task,
+                    finalC1,
+                    finalC2,
                     await agyTask));
         }
         catch (OperationCanceledException) when (_lifetimeCancellation.IsCancellationRequested)
@@ -1200,7 +1319,7 @@ public sealed class UsageMonitorContext : ApplicationContext
         {
             _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
             _clientSecondary.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            _client = new CodexAppServerClient(_settings.CodexExecutable);
+            _client = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount1.ResolveCodexHomeDir(1));
             _clientSecondary = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount2.ResolveCodexHomeDir(2));
             _codexSwitcher = new CodexAccountSwitcher(_settings.CodexExecutable);
         }
@@ -1275,7 +1394,7 @@ public sealed class UsageMonitorContext : ApplicationContext
                 _settings.CodexExecutable = newCodexExe;
                 _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 _clientSecondary.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                _client = new CodexAppServerClient(_settings.CodexExecutable);
+                _client = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount1.ResolveCodexHomeDir(1));
                 _clientSecondary = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount2.ResolveCodexHomeDir(2));
                 _codexSwitcher = new CodexAccountSwitcher(_settings.CodexExecutable);
             }
@@ -1652,6 +1771,7 @@ public sealed class UsageMonitorContext : ApplicationContext
         _compactBar.Dispose();
         _activityMonitor.Dispose();
         _activityMonitorSecondary.Dispose();
+        _activityMonitorDesktop.Dispose();
         _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _clientSecondary.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _agyClient.Dispose();

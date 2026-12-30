@@ -1143,7 +1143,13 @@ public sealed partial class SettingsForm : Form
     private void RefreshAccountStatusVisuals()
     {
         Color activeGreen = Color.FromArgb(74, 222, 128);
+        Color warnAmber = Color.FromArgb(251, 191, 36);
         Color muted = SettingsPaint.Blend(BackColor, ForeColor, 0.58f);
+        bool duplicateCodexEmail = _codex1SignedIn
+            && _codex2SignedIn
+            && !string.IsNullOrWhiteSpace(_activeCodexEmail)
+            && !string.IsNullOrWhiteSpace(_secondaryCodexEmail)
+            && string.Equals(_activeCodexEmail.Trim(), _secondaryCodexEmail.Trim(), StringComparison.OrdinalIgnoreCase);
         Color accentText = (0.299 * _currentAccent.R + 0.587 * _currentAccent.G + 0.114 * _currentAccent.B) >= 150
             ? Color.FromArgb(18, 22, 28)
             : Color.White;
@@ -1166,9 +1172,16 @@ public sealed partial class SettingsForm : Form
             _codexActiveStatusLabel.Text = L("○ 正在检测两个 Codex 独立后台状态…", "○ Checking Codex live daemons…");
             _codexActiveStatusLabel.ForeColor = muted;
         }
+        else if (duplicateCodexEmail)
+        {
+            _codexActiveStatusLabel.Text = L(
+                "⚠ 两个槽位为同一账号，请重登其中一个",
+                "⚠ Both slots share one account — re-login one");
+            _codexActiveStatusLabel.ForeColor = warnAmber;
+        }
         else if (_codex1SignedIn && _codex2SignedIn)
         {
-            _codexActiveStatusLabel.Text = L("● 双号实时在线（~/.codex + ~/.codex-2）", "● Both live (~/.codex + ~/.codex-2)");
+            _codexActiveStatusLabel.Text = L("● 双号实时在线（~/.codex-1 + ~/.codex-2 · 与桌面端隔离）", "● Both live (~/.codex-1 + ~/.codex-2 · isolated)");
             _codexActiveStatusLabel.ForeColor = activeGreen;
         }
         else if (_codex1SignedIn)
@@ -1233,16 +1246,17 @@ public sealed partial class SettingsForm : Form
 
         void ApplyCodexSlot(int slot, Label badge, SettingsButton loginBtn, SettingsButton logoutBtn, bool signedIn, string? email, string? planType)
         {
-            string homeHint = slot == 2 ? "~/.codex-2" : "~/.codex";
+            string homeHint = slot == 2 ? "~/.codex-2" : "~/.codex-1";
             string planPart = string.IsNullOrWhiteSpace(planType)
                 ? ""
                 : $" ({char.ToUpperInvariant(planType[0])}{planType[1..]})";
             if (signedIn)
             {
+                string dupPart = duplicateCodexEmail ? L(" · ⚠ 重复账号", " · ⚠ Duplicate") : "";
                 badge.Text = !string.IsNullOrWhiteSpace(email)
-                    ? L($"● 实时在线 · {email}{planPart}", $"● Live · {email}{planPart}")
+                    ? L($"● 实时在线 · {email}{planPart}{dupPart}", $"● Live · {email}{planPart}{dupPart}")
                     : L($"● 已登录实时在线（{homeHint}）", $"● Live ({homeHint})");
-                badge.ForeColor = activeGreen;
+                badge.ForeColor = duplicateCodexEmail ? warnAmber : activeGreen;
                 loginBtn.Text = L("重新登录", "Re-login");
                 loginBtn.BackColor = _currentEditorBg;
                 loginBtn.ForeColor = _currentForeground;
@@ -1672,7 +1686,7 @@ public sealed partial class SettingsForm : Form
         "SourceAgy2Gemini" => L("账号 2 · 显示 Gemini（5H / WK）", "Account 2 · Show Gemini (5H / WK)"),
         "SourceAgy2Claude" => L("账号 2 · 显示 Claude（5H / WK）", "Account 2 · Show Claude (5H / WK)"),
         "CodexStatusSection" => L("双独立后台状态", "Dual Live Codex Status"),
-        "CodexAccount1Section" => L("Codex 账号 1（默认 ~/.codex）", "Codex Account 1 (default ~/.codex)"),
+        "CodexAccount1Section" => L("Codex 账号 1（独立 ~/.codex-1）", "Codex Account 1 (isolated ~/.codex-1)"),
         "CodexAccount2Section" => L("Codex 账号 2（独立 ~/.codex-2）", "Codex Account 2 (isolated ~/.codex-2)"),
         "CodexEmailRow" => L("备注邮箱（可选）", "Email label (optional)"),
         "ReLoginAction" => L("重新登录", "Re-login"),

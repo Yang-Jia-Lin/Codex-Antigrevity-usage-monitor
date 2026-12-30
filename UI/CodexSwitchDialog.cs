@@ -24,8 +24,8 @@ internal sealed class CodexSwitchDialog : Form
         string displayName = target.DisplayName(slot);
         string homeDesc = string.IsNullOrWhiteSpace(codexHome) ? "~/.codex" : Path.GetFileName(codexHome.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         string targetHint = slot == 2
-            ? (_zh ? $"独立目录 {homeDesc} · 不影响账号 1" : $"Isolated {homeDesc} · keeps Account 1 intact")
-            : (_zh ? $"默认目录 {homeDesc} · 同步主号/桌面端" : $"Default {homeDesc} · syncs with CLI/Desktop");
+            ? (_zh ? $"独立目录 {homeDesc} · 不影响账号 1 与桌面端" : $"Isolated {homeDesc} · independent of Account 1 & Desktop")
+            : (_zh ? $"独立目录 {homeDesc} · 不影响账号 2 与桌面端" : $"Isolated {homeDesc} · independent of Account 2 & Desktop");
 
         AppSettings resolved = AppearanceTheme.Resolve(settings);
         var colors = CompactBarPaletteCatalog.Get(resolved.CodexPalette, resolved.ThemeVariant);

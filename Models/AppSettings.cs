@@ -87,18 +87,25 @@ public sealed class CodexAccountConfig
     public string CodexHomeDir { get; set; } = "";
     public bool Enabled { get; set; } = true;
 
+    public static string DefaultPrimaryCodexHome() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex-1");
+
     public static string DefaultSecondaryCodexHome() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex-2");
 
+    public static string DefaultSystemCodexHome() =>
+        Environment.GetEnvironmentVariable("CODEX_HOME")
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+
     /// <summary>
-    /// Returns null for slot 1 (system default ~/.codex) unless explicitly overridden;
-    /// for slot 2 returns the configured directory or ~/.codex-2.
+    /// Returns the isolated CODEX_HOME directory for the requested monitoring slot:
+    /// slot 1 defaults to ~/.codex-1, slot 2 defaults to ~/.codex-2, decoupled from the Desktop App (~/.codex).
     /// </summary>
-    public string? ResolveCodexHomeDir(int slotNumber)
+    public string ResolveCodexHomeDir(int slotNumber)
     {
         if (!string.IsNullOrWhiteSpace(CodexHomeDir))
             return CodexHomeDir.Trim();
-        return slotNumber == 2 ? DefaultSecondaryCodexHome() : null;
+        return slotNumber == 2 ? DefaultSecondaryCodexHome() : DefaultPrimaryCodexHome();
     }
 
     public string DisplayName(int slotNumber)
