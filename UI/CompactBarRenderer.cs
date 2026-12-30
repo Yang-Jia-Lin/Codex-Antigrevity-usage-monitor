@@ -16,7 +16,7 @@ internal static class CompactBarRenderer
     private static readonly string[] LinearPanelTitles = ["5H", "WK", "00m", "00h", "00d", "CPU", "RAM"];
 
     internal enum Element { Panel, Label, Bar, Percent, ResetTime, ActivityDot }
-    internal enum ProviderKind { ChatGpt, Gemini, Claude, Gemini2, Claude2, ClaudeCode, System }
+    internal enum ProviderKind { ChatGpt, ChatGpt2, Gemini, Claude, Gemini2, Claude2, ClaudeCode, System }
     internal sealed record HitRegion(PanelId Panel, Element Element, Rectangle Bounds);
     internal sealed record PanelLayout(PanelId Panel, Rectangle Bounds, Rectangle Content, Rectangle Reset);
     internal sealed record ProviderColumnBounds(ProviderKind Provider, Rectangle Bounds);
@@ -97,7 +97,8 @@ internal static class CompactBarRenderer
 
         bool lightTheme = CompactBarTheme.IsLight(settings.ThemeVariant);
         Color foreground = CompactBarTheme.Foreground(settings.CodexPalette, settings.ThemeVariant);
-        bool showSlotBadges = settings.HasTwoAntigravityAccountsEnabled();
+        bool twoCodex = settings.HasTwoCodexAccountsEnabled();
+        bool twoAgy = settings.HasTwoAntigravityAccountsEnabled();
 
         foreach (var badge in bar.Badges)
         {
@@ -117,7 +118,8 @@ internal static class CompactBarRenderer
                     badge.Bounds.Y + (badge.Bounds.Height - iconSize) / 2,
                     iconSize,
                     iconSize);
-                DrawProviderIcon(graphics, badge.Provider, iconRect, lightTheme, scale, showSlotBadges, badge.IsStandby);
+                bool showBadge = badge.Provider is ProviderKind.ChatGpt or ProviderKind.ChatGpt2 ? twoCodex : twoAgy;
+                DrawProviderIcon(graphics, badge.Provider, iconRect, lightTheme, scale, showBadge, badge.IsStandby);
             }
         }
 
@@ -321,6 +323,7 @@ internal static class CompactBarRenderer
     private static (DisplayItemId Top, DisplayItemId Bottom) GroupItems(DisplayGroupId group) => group switch
     {
         DisplayGroupId.Codex => (DisplayItemId.CodexFiveHour, DisplayItemId.CodexWeekly),
+        DisplayGroupId.Codex2 => (DisplayItemId.Codex2FiveHour, DisplayItemId.Codex2Weekly),
         DisplayGroupId.Gemini => (DisplayItemId.GeminiFiveHour, DisplayItemId.GeminiWeekly),
         DisplayGroupId.Claude => (DisplayItemId.ClaudeFiveHour, DisplayItemId.ClaudeWeekly),
         DisplayGroupId.Gemini2 => (DisplayItemId.Gemini2FiveHour, DisplayItemId.Gemini2Weekly),
@@ -332,6 +335,7 @@ internal static class CompactBarRenderer
     private static ProviderKind GroupToProvider(DisplayGroupId group) => group switch
     {
         DisplayGroupId.Codex => ProviderKind.ChatGpt,
+        DisplayGroupId.Codex2 => ProviderKind.ChatGpt2,
         DisplayGroupId.Gemini => ProviderKind.Gemini,
         DisplayGroupId.Claude => ProviderKind.Claude,
         DisplayGroupId.Gemini2 => ProviderKind.Gemini2,
@@ -342,12 +346,14 @@ internal static class CompactBarRenderer
 
     private static bool IsProviderStandby(ProviderKind provider, AppSettings settings, UsageSnapshot? snapshot)
     {
-        if (!settings.HasTwoAntigravityAccountsEnabled() || snapshot is null)
+        if (snapshot is null)
             return false;
         return provider switch
         {
-            ProviderKind.Gemini or ProviderKind.Claude => snapshot.Antigravity is { IsCached: true },
-            ProviderKind.Gemini2 or ProviderKind.Claude2 => snapshot.AntigravitySecondary is null or { IsCached: true },
+            ProviderKind.ChatGpt => settings.HasTwoCodexAccountsEnabled() && (snapshot.CodexPrimary is { IsCached: true }),
+            ProviderKind.ChatGpt2 => settings.HasTwoCodexAccountsEnabled() && (snapshot.CodexSecondary is null or { IsCached: true }),
+            ProviderKind.Gemini or ProviderKind.Claude => settings.HasTwoAntigravityAccountsEnabled() && (snapshot.Antigravity is { IsCached: true }),
+            ProviderKind.Gemini2 or ProviderKind.Claude2 => settings.HasTwoAntigravityAccountsEnabled() && (snapshot.AntigravitySecondary is null or { IsCached: true }),
             _ => false
         };
     }
@@ -372,18 +378,27 @@ internal static class CompactBarRenderer
             return FormatResetTime(window.ResetsAt, isWeekly, now);
         }
 
+        CodexAccountUsageSnapshot? codex1 = snapshot?.CodexPrimary?.ProjectCachedAt(now);
+        CodexAccountUsageSnapshot? codex2 = snapshot?.CodexSecondary?.ProjectCachedAt(now);
+        QuotaWindow? c1Five = codex1 is not null ? codex1.FiveHour : snapshot?.FiveHour;
+        QuotaWindow? c1Weekly = codex1 is not null ? codex1.Weekly : snapshot?.Weekly;
         AntigravityUsageSnapshot? agy1 = snapshot?.Antigravity?.ProjectCachedAt(now);
         AntigravityUsageSnapshot? agy2 = snapshot?.AntigravitySecondary?.ProjectCachedAt(now);
         ClaudeCodeUsageSnapshot? cc = snapshot?.ClaudeCode;
         MetricSettings metricSettings = settings.MetricFor(itemId);
+        bool twoCodex = settings.HasTwoCodexAccountsEnabled();
+        bool codexStandby1 = twoCodex && (codex1 is { IsCached: true });
+        bool codexStandby2 = twoCodex && (codex2 is null or { IsCached: true });
         bool twoAccounts = settings.HasTwoAntigravityAccountsEnabled();
         bool standby1 = twoAccounts && (agy1 is { IsCached: true });
         bool standby2 = twoAccounts && (agy2 is null or { IsCached: true });
 
         return itemId switch
         {
-            DisplayItemId.CodexFiveHour => new(itemId, ProviderKind.ChatGpt, LabelFor("5H", snapshot?.FiveHour, false), PercentOf(snapshot?.FiveHour), metricSettings),
-            DisplayItemId.CodexWeekly => new(itemId, ProviderKind.ChatGpt, LabelFor("WK", snapshot?.Weekly, true), PercentOf(snapshot?.Weekly), metricSettings),
+            DisplayItemId.CodexFiveHour => new(itemId, ProviderKind.ChatGpt, LabelFor("5H", c1Five, false), PercentOf(c1Five), metricSettings, codexStandby1),
+            DisplayItemId.CodexWeekly => new(itemId, ProviderKind.ChatGpt, LabelFor("WK", c1Weekly, true), PercentOf(c1Weekly), metricSettings, codexStandby1),
+            DisplayItemId.Codex2FiveHour => new(itemId, ProviderKind.ChatGpt2, LabelFor("5H", codex2?.FiveHour, false), PercentOf(codex2?.FiveHour), metricSettings, codexStandby2),
+            DisplayItemId.Codex2Weekly => new(itemId, ProviderKind.ChatGpt2, LabelFor("WK", codex2?.Weekly, true), PercentOf(codex2?.Weekly), metricSettings, codexStandby2),
             DisplayItemId.GeminiFiveHour => new(itemId, ProviderKind.Gemini, LabelFor("5H", agy1?.GeminiFiveHour, false), PercentOf(agy1?.GeminiFiveHour), metricSettings, standby1),
             DisplayItemId.GeminiWeekly => new(itemId, ProviderKind.Gemini, LabelFor("WK", agy1?.GeminiWeekly, true), PercentOf(agy1?.GeminiWeekly), metricSettings, standby1),
             DisplayItemId.ClaudeFiveHour => new(itemId, ProviderKind.Claude, LabelFor("5H", agy1?.ClaudeFiveHour, false), PercentOf(agy1?.ClaudeFiveHour), metricSettings, standby1),
@@ -619,7 +634,10 @@ internal static class CompactBarRenderer
             switch (provider)
             {
                 case ProviderKind.ChatGpt:
-                    DrawChatGptIcon(graphics, bounds, lightTheme);
+                case ProviderKind.ChatGpt2:
+                    DrawChatGptIcon(graphics, bounds, lightTheme, alpha);
+                    if (showSlotBadge)
+                        DrawSlotNumberBadge(graphics, bounds, provider == ProviderKind.ChatGpt ? "1" : "2", lightTheme, dimmed, scale);
                     break;
                 case ProviderKind.Gemini:
                 case ProviderKind.Gemini2:
@@ -681,11 +699,11 @@ internal static class CompactBarRenderer
 
     private static GraphicsPath? _cachedOpenAiPath;
 
-    private static void DrawChatGptIcon(Graphics graphics, Rectangle bounds, bool lightTheme)
+    private static void DrawChatGptIcon(Graphics graphics, Rectangle bounds, bool lightTheme, int alpha = 255)
     {
         Color fillColor = lightTheme
-            ? Color.FromArgb(255, 24, 24, 27)
-            : Color.FromArgb(255, 245, 245, 245);
+            ? Color.FromArgb(alpha, 24, 24, 27)
+            : Color.FromArgb(alpha, 245, 245, 245);
 
         GraphicsPath template = _cachedOpenAiPath ??= ParseSvgPath(OpenAiSvgPath);
         using var scaled = (GraphicsPath)template.Clone();

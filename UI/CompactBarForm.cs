@@ -9,6 +9,9 @@ namespace CodexUsageMonitor.UI;
 public sealed class CompactBarForm : Form
 {
     private readonly ToolStripMenuItem _refreshMenu = new();
+    private readonly ToolStripMenuItem _switchCodexMenu = new();
+    private readonly ToolStripMenuItem _switchCodex1Item = new();
+    private readonly ToolStripMenuItem _switchCodex2Item = new();
     private readonly ToolStripMenuItem _switchAccountMenu = new();
     private readonly ToolStripMenuItem _switchAccount1Item = new();
     private readonly ToolStripMenuItem _switchAccount2Item = new();
@@ -47,6 +50,7 @@ public sealed class CompactBarForm : Form
 
     public event EventHandler? SettingsRequested;
     public event EventHandler? RefreshRequested;
+    public event Action<int>? SwitchCodexAccountRequested;
     public event Action<int>? SwitchAntigravityAccountRequested;
     public event EventHandler? ResetTimeToggleRequested;
     public event EventHandler? PositionChanged;
@@ -61,6 +65,8 @@ public sealed class CompactBarForm : Form
         StartPosition = FormStartPosition.Manual;
 
         _refreshMenu.Click += (_, _) => RefreshRequested?.Invoke(this, EventArgs.Empty);
+        _switchCodex1Item.Click += (_, _) => SwitchCodexAccountRequested?.Invoke(1);
+        _switchCodex2Item.Click += (_, _) => SwitchCodexAccountRequested?.Invoke(2);
         _switchAccount1Item.Click += (_, _) => SwitchAntigravityAccountRequested?.Invoke(1);
         _switchAccount2Item.Click += (_, _) => SwitchAntigravityAccountRequested?.Invoke(2);
         _toggleResetTimeMenu.Click += (_, _) => ResetTimeToggleRequested?.Invoke(this, EventArgs.Empty);
@@ -72,11 +78,18 @@ public sealed class CompactBarForm : Form
         _contextMenu.Padding = new Padding(4, 5, 4, 5);
         _contextMenu.ShowImageMargin = true;
         _contextMenu.Renderer = _menuRenderer;
-        foreach (ToolStripMenuItem item in new[] { _refreshMenu, _switchAccountMenu, _switchAccount1Item, _switchAccount2Item, _toggleResetTimeMenu, _settingsMenu, _hideMenu })
+        foreach (ToolStripMenuItem item in new[] { _refreshMenu, _switchCodexMenu, _switchCodex1Item, _switchCodex2Item, _switchAccountMenu, _switchAccount1Item, _switchAccount2Item, _toggleResetTimeMenu, _settingsMenu, _hideMenu })
         {
             item.Font = menuFont;
             item.Padding = new Padding(4, 6, 18, 6);
             item.AutoSize = true;
+        }
+        _switchCodexMenu.DropDownItems.AddRange([_switchCodex1Item, _switchCodex2Item]);
+        if (_switchCodexMenu.DropDown is ToolStripDropDownMenu codexDropDown)
+        {
+            codexDropDown.Renderer = _menuRenderer;
+            codexDropDown.Padding = new Padding(4, 5, 4, 5);
+            codexDropDown.ShowImageMargin = true;
         }
         _switchAccountMenu.DropDownItems.AddRange([_switchAccount1Item, _switchAccount2Item]);
         if (_switchAccountMenu.DropDown is ToolStripDropDownMenu dropDown)
@@ -85,7 +98,7 @@ public sealed class CompactBarForm : Form
             dropDown.Padding = new Padding(4, 5, 4, 5);
             dropDown.ShowImageMargin = true;
         }
-        _contextMenu.Items.AddRange([_refreshMenu, _switchAccountMenu, _toggleResetTimeMenu, _settingsMenu, _hideMenu]);
+        _contextMenu.Items.AddRange([_refreshMenu, _switchCodexMenu, _switchAccountMenu, _toggleResetTimeMenu, _settingsMenu, _hideMenu]);
         _contextMenu.Opening += (_, _) =>
         {
             HideQuotaTooltip();
@@ -137,6 +150,7 @@ public sealed class CompactBarForm : Form
     {
         bool zh = _settings.Language is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional;
         _refreshMenu.Text = Localization.Text("Refresh");
+        _switchCodexMenu.Text = zh ? "切换 Codex 账号" : "Switch Codex account";
         _switchAccountMenu.Text = zh ? "切换 Antigravity 账号" : "Switch Antigravity account";
         _toggleResetTimeMenu.Text = Localization.Text("ResetTime");
         _toggleResetTimeMenu.Checked = _settings.ResetTimeDisplayMode != ResetTimeDisplayMode.None;
@@ -147,6 +161,31 @@ public sealed class CompactBarForm : Form
 
     private void UpdateSwitchAccountMenu()
     {
+        bool showCodex = _settings.EnableCodex
+                         && (_settings.CodexAccount2.Enabled
+                             || !string.IsNullOrWhiteSpace(_settings.CodexAccount2.Email));
+        _switchCodexMenu.Visible = showCodex;
+        if (showCodex)
+        {
+            string activeCodexEmail = (_snapshot.ActiveCodexEmail ?? _snapshot.CodexPrimary?.AccountEmail ?? "").Trim();
+            string FormatCodexAcct(int slot, CodexAccountConfig acct)
+            {
+                string name = acct.DisplayName(slot);
+                return string.IsNullOrWhiteSpace(acct.Email) ? $"{slot} · {name}" : $"{slot} · {name} ({acct.Email})";
+            }
+            bool isCodex1Active = _snapshot.CodexPrimary is { IsCached: false }
+                || (!string.IsNullOrWhiteSpace(activeCodexEmail)
+                    && string.Equals(activeCodexEmail, _settings.CodexAccount1.Email.Trim(), StringComparison.OrdinalIgnoreCase));
+            bool isCodex2Active = _snapshot.CodexSecondary is { IsCached: false }
+                || (!string.IsNullOrWhiteSpace(activeCodexEmail)
+                    && string.Equals(activeCodexEmail, _settings.CodexAccount2.Email.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            _switchCodex1Item.Text = FormatCodexAcct(1, _settings.CodexAccount1);
+            _switchCodex1Item.Checked = isCodex1Active && !isCodex2Active;
+            _switchCodex2Item.Text = FormatCodexAcct(2, _settings.CodexAccount2);
+            _switchCodex2Item.Checked = isCodex2Active;
+        }
+
         bool show = _settings.EnableAntigravity
                     && (_settings.AntigravityAccount2.Enabled
                         || !string.IsNullOrWhiteSpace(_settings.AntigravityAccount2.Email)
@@ -184,12 +223,15 @@ public sealed class CompactBarForm : Form
         _contextMenu.ForeColor = fg;
         foreach (ToolStripItem item in _contextMenu.Items)
             item.ForeColor = fg;
-        if (_switchAccountMenu.DropDown is ToolStripDropDownMenu dropDown)
+        foreach (ToolStripMenuItem subMenu in new[] { _switchCodexMenu, _switchAccountMenu })
         {
-            dropDown.BackColor = bg;
-            dropDown.ForeColor = fg;
-            foreach (ToolStripItem sub in dropDown.Items)
-                sub.ForeColor = fg;
+            if (subMenu.DropDown is ToolStripDropDownMenu dropDown)
+            {
+                dropDown.BackColor = bg;
+                dropDown.ForeColor = fg;
+                foreach (ToolStripItem sub in dropDown.Items)
+                    sub.ForeColor = fg;
+            }
         }
     }
 

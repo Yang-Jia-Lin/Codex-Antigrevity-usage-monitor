@@ -56,7 +56,8 @@ public enum DisplayGroupId
     ClaudeCode = 3,
     System = 4,
     Gemini2 = 5,
-    Claude2 = 6
+    Claude2 = 6,
+    Codex2 = 7
 }
 
 public enum DisplayItemId
@@ -74,7 +75,34 @@ public enum DisplayItemId
     Gemini2FiveHour = 10,
     Gemini2Weekly = 11,
     Claude2FiveHour = 12,
-    Claude2Weekly = 13
+    Claude2Weekly = 13,
+    Codex2FiveHour = 14,
+    Codex2Weekly = 15
+}
+
+public sealed class CodexAccountConfig
+{
+    public string Label { get; set; } = "";
+    public string Email { get; set; } = "";
+    public bool Enabled { get; set; } = true;
+
+    public string DisplayName(int slotNumber)
+    {
+        if (!string.IsNullOrWhiteSpace(Label)) return Label.Trim();
+        if (!string.IsNullOrWhiteSpace(Email))
+        {
+            int at = Email.IndexOf('@');
+            return at > 0 ? Email[..at] : Email.Trim();
+        }
+        return $"账号 {slotNumber}";
+    }
+
+    public CodexAccountConfig Copy() => new()
+    {
+        Label = Label,
+        Email = Email,
+        Enabled = Enabled
+    };
 }
 
 public sealed class AntigravityAccountConfig
@@ -229,6 +257,8 @@ public sealed class CompactBarPreset
     public string ActivityUnknownColor { get; set; } = "";
     public MetricSettings FiveHour { get; set; } = new();
     public MetricSettings Weekly { get; set; } = new() { FillColor = "#77A8FF" };
+    public MetricSettings Codex2FiveHour { get; set; } = new() { FillColor = "#2DD4BF" };
+    public MetricSettings Codex2Weekly { get; set; } = new() { FillColor = "#60A5FA" };
     public MetricSettings GeminiFiveHour { get; set; } = new() { FillColor = "#5AA9FF" };
     public MetricSettings GeminiWeekly { get; set; } = new() { FillColor = "#A68BFF" };
     public MetricSettings ClaudeFiveHour { get; set; } = new() { FillColor = "#E58E65" };
@@ -272,7 +302,7 @@ public sealed class QuotaAlertState
 
 public sealed class AppSettings
 {
-    public const int CurrentSettingsVersion = 6;
+    public const int CurrentSettingsVersion = 7;
     public const int GridColumnCount = 4;
     public const int GridSlotCount = GridColumnCount * 2;
 
@@ -289,9 +319,10 @@ public sealed class AppSettings
     public static readonly DisplayGroupId[] AllGroupIds =
     [
         DisplayGroupId.Codex,
+        DisplayGroupId.Codex2,
         DisplayGroupId.Gemini,
-        DisplayGroupId.Claude,
         DisplayGroupId.Gemini2,
+        DisplayGroupId.Claude,
         DisplayGroupId.Claude2,
         DisplayGroupId.ClaudeCode,
         DisplayGroupId.System
@@ -301,12 +332,14 @@ public sealed class AppSettings
     [
         DisplayItemId.CodexFiveHour,
         DisplayItemId.CodexWeekly,
+        DisplayItemId.Codex2FiveHour,
+        DisplayItemId.Codex2Weekly,
         DisplayItemId.GeminiFiveHour,
         DisplayItemId.GeminiWeekly,
-        DisplayItemId.ClaudeFiveHour,
-        DisplayItemId.ClaudeWeekly,
         DisplayItemId.Gemini2FiveHour,
         DisplayItemId.Gemini2Weekly,
+        DisplayItemId.ClaudeFiveHour,
+        DisplayItemId.ClaudeWeekly,
         DisplayItemId.Claude2FiveHour,
         DisplayItemId.Claude2Weekly,
         DisplayItemId.ClaudeCodeFiveHour,
@@ -325,6 +358,16 @@ public sealed class AppSettings
     public DisplayGroupId[] GroupOrder { get; set; } = DefaultGroupOrder();
     public DisplayItemId[] ItemOrder { get; set; } = DefaultItemOrder();
     public bool EnableCodex { get; set; } = true;
+    public CodexAccountConfig CodexAccount1 { get; set; } = new()
+    {
+        Label = "主号",
+        Enabled = true
+    };
+    public CodexAccountConfig CodexAccount2 { get; set; } = new()
+    {
+        Label = "小号",
+        Enabled = false
+    };
     public bool EnableAntigravity { get; set; } = true;
     public bool ShowAntigravityGemini { get; set; } = true;
     public bool ShowAntigravityClaude { get; set; } = true;
@@ -382,6 +425,8 @@ public sealed class AppSettings
     public string ActivityUnknownColor { get; set; } = "";
     public MetricSettings FiveHour { get; set; } = new();
     public MetricSettings Weekly { get; set; } = new() { FillColor = "#77A8FF" };
+    public MetricSettings Codex2FiveHour { get; set; } = new() { FillColor = "#2DD4BF" };
+    public MetricSettings Codex2Weekly { get; set; } = new() { FillColor = "#60A5FA" };
     public MetricSettings GeminiFiveHour { get; set; } = new() { FillColor = "#5AA9FF" };
     public MetricSettings GeminiWeekly { get; set; } = new() { FillColor = "#A68BFF" };
     public MetricSettings ClaudeFiveHour { get; set; } = new() { FillColor = "#E58E65" };
@@ -410,6 +455,8 @@ public sealed class AppSettings
         GroupOrder = NormalizeGroupOrder(GroupOrder),
         ItemOrder = NormalizeItemOrder(ItemOrder),
         EnableCodex = EnableCodex,
+        CodexAccount1 = CodexAccount1.Copy(),
+        CodexAccount2 = CodexAccount2.Copy(),
         EnableAntigravity = EnableAntigravity,
         ShowAntigravityGemini = ShowAntigravityGemini,
         ShowAntigravityClaude = ShowAntigravityClaude,
@@ -455,6 +502,8 @@ public sealed class AppSettings
         ActivityUnknownColor = ActivityUnknownColor,
         FiveHour = CopyMetric(FiveHour),
         Weekly = CopyMetric(Weekly),
+        Codex2FiveHour = CopyMetric(Codex2FiveHour),
+        Codex2Weekly = CopyMetric(Codex2Weekly),
         GeminiFiveHour = CopyMetric(GeminiFiveHour),
         GeminiWeekly = CopyMetric(GeminiWeekly),
         ClaudeFiveHour = CopyMetric(ClaudeFiveHour),
@@ -477,14 +526,15 @@ public sealed class AppSettings
          PanelId.WeeklyReset, PanelId.Weekly, PanelId.GeminiWeekly, PanelId.ClaudeWeekly];
 
     public static DisplayGroupId[] DefaultGroupOrder() =>
-        [DisplayGroupId.Codex, DisplayGroupId.Gemini, DisplayGroupId.Claude, DisplayGroupId.Gemini2, DisplayGroupId.Claude2, DisplayGroupId.ClaudeCode, DisplayGroupId.System];
+        [DisplayGroupId.Codex, DisplayGroupId.Codex2, DisplayGroupId.Gemini, DisplayGroupId.Gemini2, DisplayGroupId.Claude, DisplayGroupId.Claude2, DisplayGroupId.ClaudeCode, DisplayGroupId.System];
 
     public static DisplayItemId[] DefaultItemOrder() =>
         [
             DisplayItemId.CodexFiveHour, DisplayItemId.CodexWeekly,
+            DisplayItemId.Codex2FiveHour, DisplayItemId.Codex2Weekly,
             DisplayItemId.GeminiFiveHour, DisplayItemId.GeminiWeekly,
-            DisplayItemId.ClaudeFiveHour, DisplayItemId.ClaudeWeekly,
             DisplayItemId.Gemini2FiveHour, DisplayItemId.Gemini2Weekly,
+            DisplayItemId.ClaudeFiveHour, DisplayItemId.ClaudeWeekly,
             DisplayItemId.Claude2FiveHour, DisplayItemId.Claude2Weekly,
             DisplayItemId.ClaudeCodeFiveHour, DisplayItemId.ClaudeCodeWeekly,
             DisplayItemId.Cpu, DisplayItemId.Ram
@@ -519,6 +569,9 @@ public sealed class AppSettings
         _ => CompactBarStyle.Light
     };
 
+    public bool HasTwoCodexAccountsEnabled() =>
+        EnableCodex && CodexAccount1.Enabled && CodexAccount2.Enabled;
+
     public bool HasAnyAntigravityEnabled() =>
         EnableAntigravity && (AntigravityAccount1.HasAnyVisibleMetric || AntigravityAccount2.HasAnyVisibleMetric);
 
@@ -527,7 +580,8 @@ public sealed class AppSettings
 
     public bool IsGroupEnabled(DisplayGroupId group) => group switch
     {
-        DisplayGroupId.Codex => EnableCodex,
+        DisplayGroupId.Codex => EnableCodex && CodexAccount1.Enabled,
+        DisplayGroupId.Codex2 => EnableCodex && CodexAccount2.Enabled,
         DisplayGroupId.Gemini => EnableAntigravity && AntigravityAccount1.Enabled && AntigravityAccount1.ShowGemini,
         DisplayGroupId.Claude => EnableAntigravity && AntigravityAccount1.Enabled && AntigravityAccount1.ShowClaude,
         DisplayGroupId.Gemini2 => EnableAntigravity && AntigravityAccount2.Enabled && AntigravityAccount2.ShowGemini,
@@ -539,8 +593,10 @@ public sealed class AppSettings
 
     public bool IsItemEnabled(DisplayItemId item) => item switch
     {
-        DisplayItemId.CodexFiveHour => EnableCodex && FiveHour.Enabled,
-        DisplayItemId.CodexWeekly => EnableCodex && Weekly.Enabled,
+        DisplayItemId.CodexFiveHour => EnableCodex && CodexAccount1.Enabled && FiveHour.Enabled,
+        DisplayItemId.CodexWeekly => EnableCodex && CodexAccount1.Enabled && Weekly.Enabled,
+        DisplayItemId.Codex2FiveHour => EnableCodex && CodexAccount2.Enabled && Codex2FiveHour.Enabled,
+        DisplayItemId.Codex2Weekly => EnableCodex && CodexAccount2.Enabled && Codex2Weekly.Enabled,
         DisplayItemId.GeminiFiveHour => EnableAntigravity && AntigravityAccount1.Enabled && AntigravityAccount1.ShowGemini && GeminiFiveHour.Enabled,
         DisplayItemId.GeminiWeekly => EnableAntigravity && AntigravityAccount1.Enabled && AntigravityAccount1.ShowGemini && GeminiWeekly.Enabled,
         DisplayItemId.ClaudeFiveHour => EnableAntigravity && AntigravityAccount1.Enabled && AntigravityAccount1.ShowClaude && ClaudeFiveHour.Enabled,
@@ -560,6 +616,8 @@ public sealed class AppSettings
     {
         DisplayItemId.CodexFiveHour => FiveHour,
         DisplayItemId.CodexWeekly => Weekly,
+        DisplayItemId.Codex2FiveHour => Codex2FiveHour,
+        DisplayItemId.Codex2Weekly => Codex2Weekly,
         DisplayItemId.GeminiFiveHour => GeminiFiveHour,
         DisplayItemId.GeminiWeekly => GeminiWeekly,
         DisplayItemId.ClaudeFiveHour => ClaudeFiveHour,
@@ -577,6 +635,7 @@ public sealed class AppSettings
     public IEnumerable<MetricSettings> AllMetrics() =>
         [
             FiveHour, Weekly,
+            Codex2FiveHour, Codex2Weekly,
             GeminiFiveHour, GeminiWeekly, ClaudeFiveHour, ClaudeWeekly,
             Gemini2FiveHour, Gemini2Weekly, Claude2FiveHour, Claude2Weekly,
             ClaudeCodeFiveHour, ClaudeCodeWeekly,
@@ -599,7 +658,8 @@ public sealed class AppSettings
     public bool ShouldShowResetTime(DisplayItemId item) => ResetTimeDisplayMode switch
     {
         ResetTimeDisplayMode.All => item is not (DisplayItemId.Cpu or DisplayItemId.Ram),
-        ResetTimeDisplayMode.CodexOnly => item is DisplayItemId.CodexFiveHour or DisplayItemId.CodexWeekly,
+        ResetTimeDisplayMode.CodexOnly => item is DisplayItemId.CodexFiveHour or DisplayItemId.CodexWeekly
+            or DisplayItemId.Codex2FiveHour or DisplayItemId.Codex2Weekly,
         ResetTimeDisplayMode.AntigravityOnly => item is DisplayItemId.GeminiFiveHour or DisplayItemId.GeminiWeekly
             or DisplayItemId.ClaudeFiveHour or DisplayItemId.ClaudeWeekly
             or DisplayItemId.Gemini2FiveHour or DisplayItemId.Gemini2Weekly
@@ -645,6 +705,8 @@ public sealed class AppSettings
     {
         settings.FiveHour.FillColor = "#62D6A7";
         settings.Weekly.FillColor = "#77A8FF";
+        settings.Codex2FiveHour.FillColor = "#2DD4BF";
+        settings.Codex2Weekly.FillColor = "#60A5FA";
         settings.GeminiFiveHour.FillColor = "#5AA9FF";
         settings.GeminiWeekly.FillColor = "#A68BFF";
         settings.ClaudeFiveHour.FillColor = "#E58E65";

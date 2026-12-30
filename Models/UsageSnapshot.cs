@@ -55,6 +55,30 @@ public sealed record ClaudeCodeUsageSnapshot(
     public bool HasAnyQuota => FiveHour is not null || Weekly is not null;
 }
 
+public sealed record CodexAccountUsageSnapshot(
+    QuotaWindow? FiveHour,
+    QuotaWindow? Weekly,
+    DateTimeOffset UpdatedAt,
+    string? Error = null,
+    string? AccountEmail = null,
+    string? PlanType = null,
+    bool IsCached = false)
+{
+    public static CodexAccountUsageSnapshot Empty { get; } =
+        new(null, null, DateTimeOffset.MinValue);
+
+    public bool HasAnyQuota => FiveHour is not null || Weekly is not null;
+
+    public CodexAccountUsageSnapshot ProjectCachedAt(DateTimeOffset now) =>
+        IsCached
+            ? this with
+            {
+                FiveHour = FiveHour?.ProjectAt(now),
+                Weekly = Weekly?.ProjectAt(now)
+            }
+            : this;
+}
+
 public sealed record UsageSnapshot(
     QuotaWindow? FiveHour,
     QuotaWindow? Weekly,
@@ -67,11 +91,17 @@ public sealed record UsageSnapshot(
     AntigravityUsageSnapshot? Antigravity = null,
     ClaudeCodeUsageSnapshot? ClaudeCode = null,
     AntigravityUsageSnapshot? AntigravitySecondary = null,
-    string? ActiveAntigravityEmail = null)
+    string? ActiveAntigravityEmail = null,
+    CodexAccountUsageSnapshot? CodexPrimary = null,
+    CodexAccountUsageSnapshot? CodexSecondary = null,
+    string? ActiveCodexEmail = null,
+    string? ActiveCodexPlanType = null)
 {
     public static UsageSnapshot Waiting { get; } =
         new(null, null, null, null, DateTimeOffset.MinValue, "正在加载用量…",
             Antigravity: AntigravityUsageSnapshot.Empty,
             ClaudeCode: ClaudeCodeUsageSnapshot.Empty,
-            AntigravitySecondary: AntigravityUsageSnapshot.Empty);
+            AntigravitySecondary: AntigravityUsageSnapshot.Empty,
+            CodexPrimary: CodexAccountUsageSnapshot.Empty,
+            CodexSecondary: CodexAccountUsageSnapshot.Empty);
 }

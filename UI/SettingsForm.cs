@@ -27,6 +27,10 @@ public sealed partial class SettingsForm : Form
     private readonly Dictionary<TabPage, (int Width, int Zoom)> _tabLayoutCache = [];
     private readonly List<(DisplayItemId Item, Control Row)> _metricColorRows = [];
     private TabPage? _buildingTab;
+    private string? _activeCodexEmail;
+    private string? _activeCodexPlanType;
+    private bool _checkingCodexStatus;
+    private int _accountsPlatformIndex; // 0 = Codex, 1 = Antigravity
     private string? _activeAntigravityEmail;
     private bool _checkingAntigravityStatus;
     private Color _currentAccent = Color.FromArgb(56, 189, 248);
@@ -52,6 +56,21 @@ public sealed partial class SettingsForm : Form
     private readonly TextBox _agyPath = new() { Width = 360 };
 
     // Accounts tab controls
+    private readonly SettingsButton _accountsCodexTabBtn = new() { Height = 36 };
+    private readonly SettingsButton _accountsAgyTabBtn = new() { Height = 36 };
+    private TableLayoutPanel _accountsSegmentBar = null!;
+    private BufferedFlowLayoutPanel _codexAccountsPanel = null!;
+    private BufferedFlowLayoutPanel _agyAccountsPanel = null!;
+    private readonly Label _codexActiveStatusLabel = new() { AutoSize = true };
+    private readonly SettingsButton _refreshCodexStatusBtn = new() { AutoSize = true };
+    private readonly Label _codex1StatusBadge = new() { AutoSize = true };
+    private readonly Label _codex2StatusBadge = new() { AutoSize = true };
+    private readonly TextBox _codex1Label = new() { Width = 140 };
+    private readonly TextBox _codex1Email = new() { Width = 220 };
+    private readonly SettingsButton _codex1SwitchBtn = new() { AutoSize = true };
+    private readonly TextBox _codex2Label = new() { Width = 140 };
+    private readonly TextBox _codex2Email = new() { Width = 220 };
+    private readonly SettingsButton _codex2SwitchBtn = new() { AutoSize = true };
     private readonly Label _agyActiveStatusLabel = new() { AutoSize = true };
     private readonly SettingsButton _refreshAgyStatusBtn = new() { AutoSize = true };
     private readonly Label _agy1StatusBadge = new() { AutoSize = true };
@@ -70,6 +89,7 @@ public sealed partial class SettingsForm : Form
     // Display tab controls
     private readonly SettingsToggle _enableCodex = new() { AutoSize = true };
     private readonly SettingsToggle _showActivityPanel = new() { AutoSize = true };
+    private readonly SettingsToggle _enableCodexAccount2 = new() { AutoSize = true };
     private readonly SettingsToggle _enableAntigravity = new() { AutoSize = true };
     private readonly SettingsToggle _showAgyGemini = new() { AutoSize = true };
     private readonly SettingsToggle _showAgyClaude = new() { AutoSize = true };
@@ -129,6 +149,8 @@ public sealed partial class SettingsForm : Form
     internal AppLanguage DisplayLanguage => _displayLanguage;
     public event Action<AppSettings>? PreviewChanged;
     public event EventHandler? DiagnosticsRequested;
+    public event Action<int>? SwitchCodexAccountRequested;
+    public event EventHandler? RefreshCodexStatusRequested;
     public event Action<int>? SwitchAntigravityAccountRequested;
     public event EventHandler? RefreshAntigravityStatusRequested;
 
@@ -304,8 +326,79 @@ public sealed partial class SettingsForm : Form
 
     private void BuildAccountsTab(FlowLayoutPanel content)
     {
-        // Section 1: 当前 Antigravity 登录状态
-        FlowLayoutPanel statusRows = CreateSection(content, "AgyStatusSection");
+        // Top segmented platform switcher: Codex (ChatGPT) | Antigravity
+        _accountsSegmentBar = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            RowCount = 1,
+            Height = 40,
+            Margin = new Padding(0, 0, 0, 12),
+            Padding = Padding.Empty
+        };
+        _accountsSegmentBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        _accountsSegmentBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        _accountsCodexTabBtn.Dock = DockStyle.Fill;
+        _accountsCodexTabBtn.Margin = new Padding(0, 0, 5, 0);
+        _accountsCodexTabBtn.Text = "Codex (ChatGPT)";
+        _accountsAgyTabBtn.Dock = DockStyle.Fill;
+        _accountsAgyTabBtn.Margin = new Padding(5, 0, 0, 0);
+        _accountsAgyTabBtn.Text = "Antigravity";
+        _accountsCodexTabBtn.Click += (_, _) => SelectAccountsPlatform(0);
+        _accountsAgyTabBtn.Click += (_, _) => SelectAccountsPlatform(1);
+        _accountsSegmentBar.Controls.Add(_accountsCodexTabBtn, 0, 0);
+        _accountsSegmentBar.Controls.Add(_accountsAgyTabBtn, 1, 0);
+        content.Controls.Add(_accountsSegmentBar);
+
+        // Panel 0: Codex (ChatGPT) accounts
+        _codexAccountsPanel = new BufferedFlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        content.Controls.Add(_codexAccountsPanel);
+
+        FlowLayoutPanel codexStatusRows = CreateSection(_codexAccountsPanel, "CodexStatusSection");
+        _codexActiveStatusLabel.Margin = new Padding(0, 0, 0, 6);
+        _codexActiveStatusLabel.Font = new Font(Font, FontStyle.Bold);
+        SetLocalizationKey(_refreshCodexStatusBtn, "RefreshStatusAction");
+        _refreshCodexStatusBtn.Padding = new Padding(12, 6, 12, 6);
+        codexStatusRows.Controls.Add(MakeRowControl(_codexActiveStatusLabel, _refreshCodexStatusBtn));
+
+        FlowLayoutPanel codex1Rows = CreateSection(_codexAccountsPanel, "CodexAccount1Section");
+        _codex1StatusBadge.Font = new Font(Font, FontStyle.Bold);
+        _codex1SwitchBtn.Padding = new Padding(14, 6, 14, 6);
+        SetLocalizationKey(_codex1SwitchBtn, "SwitchToAccountAction");
+        codex1Rows.Controls.Add(MakeRow("AccountStatusRow", _codex1StatusBadge));
+        codex1Rows.Controls.Add(MakeRow("AccountLabelRow", _codex1Label));
+        codex1Rows.Controls.Add(MakeRow("CodexEmailRow", _codex1Email));
+        codex1Rows.Controls.Add(MakeRow("AccountActionRow", _codex1SwitchBtn));
+
+        FlowLayoutPanel codex2Rows = CreateSection(_codexAccountsPanel, "CodexAccount2Section");
+        _codex2StatusBadge.Font = new Font(Font, FontStyle.Bold);
+        _codex2SwitchBtn.Padding = new Padding(14, 6, 14, 6);
+        SetLocalizationKey(_codex2SwitchBtn, "SwitchToAccountAction");
+        codex2Rows.Controls.Add(MakeRow("AccountStatusRow", _codex2StatusBadge));
+        codex2Rows.Controls.Add(MakeRow("AccountLabelRow", _codex2Label));
+        codex2Rows.Controls.Add(MakeRow("CodexEmailRow", _codex2Email));
+        codex2Rows.Controls.Add(MakeRow("AccountActionRow", _codex2SwitchBtn));
+
+        // Panel 1: Antigravity accounts
+        _agyAccountsPanel = new BufferedFlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        content.Controls.Add(_agyAccountsPanel);
+
+        FlowLayoutPanel statusRows = CreateSection(_agyAccountsPanel, "AgyStatusSection");
         _agyActiveStatusLabel.Margin = new Padding(0, 0, 0, 6);
         _agyActiveStatusLabel.Font = new Font(Font, FontStyle.Bold);
         SetLocalizationKey(_refreshAgyStatusBtn, "RefreshStatusAction");
@@ -325,8 +418,7 @@ public sealed partial class SettingsForm : Form
 
         statusRows.Controls.Add(MakeRowControl(_agyActiveStatusLabel, statusBtnStrip));
 
-        // Section 2: 账号 1 独立卡片
-        FlowLayoutPanel acct1Rows = CreateSection(content, "AgyAccount1Section");
+        FlowLayoutPanel acct1Rows = CreateSection(_agyAccountsPanel, "AgyAccount1Section");
         PopulateChromeProfileCombos();
         AutoFillChromeProfilesIfBlank();
         _agy1StatusBadge.Font = new Font(Font, FontStyle.Bold);
@@ -341,8 +433,7 @@ public sealed partial class SettingsForm : Form
         acct1Rows.Controls.Add(MakeRow("AccountChromeRow", _agy1ChromeProfile));
         acct1Rows.Controls.Add(MakeRow("AccountActionRow", _agy1SwitchBtn));
 
-        // Section 3: 账号 2 独立卡片
-        FlowLayoutPanel acct2Rows = CreateSection(content, "AgyAccount2Section");
+        FlowLayoutPanel acct2Rows = CreateSection(_agyAccountsPanel, "AgyAccount2Section");
         _agy2StatusBadge.Font = new Font(Font, FontStyle.Bold);
         SetLocalizationKey(_agy2SwitchBtn, "SwitchToAccountAction");
         acct2Rows.Controls.Add(MakeRow("AccountStatusRow", _agy2StatusBadge));
@@ -351,12 +442,29 @@ public sealed partial class SettingsForm : Form
         acct2Rows.Controls.Add(MakeRow("AccountChromeRow", _agy2ChromeProfile));
         acct2Rows.Controls.Add(MakeRow("AccountActionRow", _agy2SwitchBtn));
 
-        // Section 4: CLI 路径（从「常规」整合至此）
+        // Shared CLI paths section always visible below whichever platform panel is active
         FlowLayoutPanel cliRows = CreateSection(content, "CliPathsSection");
         cliRows.Controls.Add(MakeRow("CodexExecutable", _codexPath));
         cliRows.Controls.Add(MakeRow("AgyExecutable", _agyPath));
 
+        _codexAccountsPanel.Visible = _accountsPlatformIndex == 0;
+        _agyAccountsPanel.Visible = _accountsPlatformIndex == 1;
         RefreshAccountStatusVisuals();
+    }
+
+    internal void SelectAccountsPlatform(int index)
+    {
+        _accountsPlatformIndex = index == 1 ? 1 : 0;
+        _codexAccountsPanel.Visible = _accountsPlatformIndex == 0;
+        _agyAccountsPanel.Visible = _accountsPlatformIndex == 1;
+        RefreshAccountStatusVisuals();
+        _tabLayoutCache.Remove(_accountsTab);
+        ResizeAllTabs(refreshPreview: false, force: true);
+        if (_accountsTab.Controls.Count > 0 && _accountsTab.Controls[0] is SettingsScrollHost host)
+        {
+            host.RefreshLayout(force: true);
+            host.ResetScroll();
+        }
     }
 
     private void BuildDisplayTab(FlowLayoutPanel content)
@@ -370,6 +478,7 @@ public sealed partial class SettingsForm : Form
         FlowLayoutPanel sourceRows = CreateSection(content, "DataSourcesSection");
         _enableCodex.Text = "";
         _showActivityPanel.Text = "";
+        _enableCodexAccount2.Text = "";
         _enableAntigravity.Text = "";
         _showAgyGemini.Text = "";
         _showAgyClaude.Text = "";
@@ -380,7 +489,8 @@ public sealed partial class SettingsForm : Form
         _enableSystemMetrics.Text = "";
 
         sourceRows.Controls.Add(MakeRow("SourceCodex", _enableCodex));
-        sourceRows.Controls.Add(MakeRow("SourceCodexActivity", _showActivityPanel, indent: 20));
+        sourceRows.Controls.Add(MakeRow("SourceCodexActivity", _showActivityPanel, indent: 16));
+        sourceRows.Controls.Add(MakeRow("SourceCodexAccount2", _enableCodexAccount2, indent: 10));
         sourceRows.Controls.Add(MakeRow("SourceAntigravity", _enableAntigravity));
         sourceRows.Controls.Add(MakeRow("SourceAgyGemini", _showAgyGemini, indent: 16));
         sourceRows.Controls.Add(MakeRow("SourceAgyClaude", _showAgyClaude, indent: 16));
@@ -458,6 +568,11 @@ public sealed partial class SettingsForm : Form
 
             _enableCodex.Checked = _draft.EnableCodex;
             _showActivityPanel.Checked = _draft.ShowActivityPanel;
+            _enableCodexAccount2.Checked = _draft.CodexAccount2.Enabled;
+            _codex1Label.Text = _draft.CodexAccount1.Label;
+            _codex1Email.Text = _draft.CodexAccount1.Email;
+            _codex2Label.Text = _draft.CodexAccount2.Label;
+            _codex2Email.Text = _draft.CodexAccount2.Email;
             _enableAntigravity.Checked = _draft.EnableAntigravity;
             _showAgyGemini.Checked = _draft.AntigravityAccount1.ShowGemini;
             _showAgyClaude.Checked = _draft.AntigravityAccount1.ShowClaude;
@@ -513,6 +628,22 @@ public sealed partial class SettingsForm : Form
 
         _enableCodex.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableCodex = _enableCodex.Checked);
         _showActivityPanel.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.ShowActivityPanel = _showActivityPanel.Checked);
+        _enableCodexAccount2.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.CodexAccount2.Enabled = _enableCodexAccount2.Checked);
+        _codex1Label.TextChanged += (_, _) => { if (!_loadingControls) { _draft.CodexAccount1.Label = _codex1Label.Text.Trim(); RefreshOrderList(); RaisePreview(); } };
+        _codex1Email.TextChanged += (_, _) => { if (!_loadingControls) { _draft.CodexAccount1.Email = _codex1Email.Text.Trim(); RefreshAccountStatusVisuals(); } };
+        _codex2Label.TextChanged += (_, _) => { if (!_loadingControls) { _draft.CodexAccount2.Label = _codex2Label.Text.Trim(); RefreshOrderList(); RaisePreview(); } };
+        _codex2Email.TextChanged += (_, _) => { if (!_loadingControls) { _draft.CodexAccount2.Email = _codex2Email.Text.Trim(); RefreshAccountStatusVisuals(); } };
+        _refreshCodexStatusBtn.Click += (_, _) => RefreshCodexStatusRequested?.Invoke(this, EventArgs.Empty);
+        _codex1SwitchBtn.Click += (_, _) =>
+        {
+            SyncAccountTextFieldsToDraft();
+            SwitchCodexAccountRequested?.Invoke(1);
+        };
+        _codex2SwitchBtn.Click += (_, _) =>
+        {
+            SyncAccountTextFieldsToDraft();
+            SwitchCodexAccountRequested?.Invoke(2);
+        };
         _enableAntigravity.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableAntigravity = _enableAntigravity.Checked);
         _showAgyGemini.CheckedChanged += (_, _) => OnSourceChanged(() =>
         {
@@ -632,6 +763,9 @@ public sealed partial class SettingsForm : Form
     private void UpdateDependentControls()
     {
         _showActivityPanel.Enabled = _enableCodex.Checked;
+        _enableCodexAccount2.Enabled = _enableCodex.Checked;
+        _codex1SwitchBtn.Enabled = _enableCodex.Checked;
+        _codex2SwitchBtn.Enabled = _enableCodex.Checked;
         _showAgyGemini.Enabled = _enableAntigravity.Checked;
         _showAgyClaude.Enabled = _enableAntigravity.Checked;
         _enableAgyAccount2.Enabled = _enableAntigravity.Checked;
@@ -736,6 +870,10 @@ public sealed partial class SettingsForm : Form
 
     private void SyncAccountTextFieldsToDraft()
     {
+        _draft.CodexAccount1.Label = _codex1Label.Text.Trim();
+        _draft.CodexAccount1.Email = _codex1Email.Text.Trim();
+        _draft.CodexAccount2.Label = _codex2Label.Text.Trim();
+        _draft.CodexAccount2.Email = _codex2Email.Text.Trim();
         _draft.AntigravityAccount1.Label = _agy1Label.Text.Trim();
         _draft.AntigravityAccount1.Email = _agy1Email.Text.Trim();
         _draft.AntigravityAccount2.Label = _agy2Label.Text.Trim();
@@ -747,6 +885,9 @@ public sealed partial class SettingsForm : Form
     private void RefreshOrderList()
     {
         bool zh = _displayLanguage is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional;
+        bool dualCodex = _draft.HasTwoCodexAccountsEnabled();
+        string c1 = _draft.CodexAccount1.DisplayName(1);
+        string c2 = _draft.CodexAccount2.DisplayName(2);
         bool dual = _draft.HasTwoAntigravityAccountsEnabled();
         string a1 = _draft.AntigravityAccount1.DisplayName(1);
         string a2 = _draft.AntigravityAccount2.DisplayName(2);
@@ -759,7 +900,8 @@ public sealed partial class SettingsForm : Form
                 if (!_draft.IsGroupEnabled(group)) continue;
                 entries.Add(group switch
                 {
-                    DisplayGroupId.Codex => new(group, "ChatGPT (Codex CLI)", CompactBarRenderer.ProviderKind.ChatGpt, HexColor.ParseOrDefault(_draft.FiveHour.FillColor, Color.MediumAquamarine)),
+                    DisplayGroupId.Codex => new(group, dualCodex ? $"ChatGPT ① ({c1})" : "ChatGPT (Codex CLI)", CompactBarRenderer.ProviderKind.ChatGpt, HexColor.ParseOrDefault(_draft.FiveHour.FillColor, Color.MediumAquamarine)),
+                    DisplayGroupId.Codex2 => new(group, $"ChatGPT ② ({c2})", CompactBarRenderer.ProviderKind.ChatGpt2, HexColor.ParseOrDefault(_draft.Codex2FiveHour.FillColor, Color.Turquoise)),
                     DisplayGroupId.Gemini => new(group, dual ? $"Gemini ① ({a1})" : "Gemini (Antigravity)", CompactBarRenderer.ProviderKind.Gemini, HexColor.ParseOrDefault(_draft.GeminiFiveHour.FillColor, Color.CornflowerBlue)),
                     DisplayGroupId.Claude => new(group, dual ? $"Claude ① ({a1})" : "Claude (Antigravity)", CompactBarRenderer.ProviderKind.Claude, HexColor.ParseOrDefault(_draft.ClaudeFiveHour.FillColor, Color.Coral)),
                     DisplayGroupId.Gemini2 => new(group, $"Gemini ② ({a2})", CompactBarRenderer.ProviderKind.Gemini2, HexColor.ParseOrDefault(_draft.Gemini2FiveHour.FillColor, Color.DeepSkyBlue)),
@@ -939,6 +1081,25 @@ public sealed partial class SettingsForm : Form
         return match?.FriendlyLabel ?? profileDir;
     }
 
+    public void UpdateActiveCodexAccount(string? email, string? planType, bool checking = false)
+    {
+        if (IsDisposed) return;
+        void Apply()
+        {
+            _activeCodexEmail = string.IsNullOrWhiteSpace(email) ? null : email.Trim();
+            _activeCodexPlanType = string.IsNullOrWhiteSpace(planType) ? null : planType.Trim();
+            _checkingCodexStatus = checking;
+            _refreshCodexStatusBtn.Enabled = !checking;
+            RefreshAccountStatusVisuals();
+        }
+        if (IsHandleCreated && InvokeRequired)
+        {
+            try { BeginInvoke(Apply); } catch { }
+            return;
+        }
+        Apply();
+    }
+
     private void RefreshAccountStatusVisuals()
     {
         Color activeGreen = Color.FromArgb(74, 222, 128);
@@ -947,6 +1108,39 @@ public sealed partial class SettingsForm : Form
             ? Color.FromArgb(18, 22, 28)
             : Color.White;
 
+        // Segmented platform tab buttons styling
+        void StyleSegment(SettingsButton btn, bool selected)
+        {
+            btn.BackColor = selected ? _currentAccent : _currentEditorBg;
+            btn.ForeColor = selected ? accentText : _currentForeground;
+            btn.Accent = selected ? _currentForeground : _currentAccent;
+            btn.Font = new Font(Font, selected ? FontStyle.Bold : FontStyle.Regular);
+            btn.Invalidate();
+        }
+        StyleSegment(_accountsCodexTabBtn, _accountsPlatformIndex == 0);
+        StyleSegment(_accountsAgyTabBtn, _accountsPlatformIndex == 1);
+
+        // Codex active status bar
+        string planSuffix = string.IsNullOrWhiteSpace(_activeCodexPlanType)
+            ? ""
+            : $" ({char.ToUpperInvariant(_activeCodexPlanType[0])}{_activeCodexPlanType[1..]})";
+        if (_checkingCodexStatus)
+        {
+            _codexActiveStatusLabel.Text = L("○ 正在检测 Codex 登录状态…", "○ Checking Codex sign-in…");
+            _codexActiveStatusLabel.ForeColor = muted;
+        }
+        else if (!string.IsNullOrWhiteSpace(_activeCodexEmail))
+        {
+            _codexActiveStatusLabel.Text = L($"● 当前活跃：{_activeCodexEmail}{planSuffix}", $"● Active: {_activeCodexEmail}{planSuffix}");
+            _codexActiveStatusLabel.ForeColor = activeGreen;
+        }
+        else
+        {
+            _codexActiveStatusLabel.Text = L("○ 未检测到 Codex 登录邮箱", "○ Not signed in");
+            _codexActiveStatusLabel.ForeColor = muted;
+        }
+
+        // Antigravity active status bar
         if (_checkingAntigravityStatus)
         {
             _agyActiveStatusLabel.Text = L("○ 正在检测当前登录状态…", "○ Checking sign-in status…");
@@ -963,11 +1157,11 @@ public sealed partial class SettingsForm : Form
             _agyActiveStatusLabel.ForeColor = muted;
         }
 
-        void ApplySlot(Label badge, SettingsButton switchBtn, string slotEmail)
+        void ApplySlot(Label badge, SettingsButton switchBtn, string slotEmail, string? activeEmail)
         {
-            bool isActive = !string.IsNullOrWhiteSpace(_activeAntigravityEmail)
+            bool isActive = !string.IsNullOrWhiteSpace(activeEmail)
                 && !string.IsNullOrWhiteSpace(slotEmail)
-                && string.Equals(_activeAntigravityEmail.Trim(), slotEmail.Trim(), StringComparison.OrdinalIgnoreCase);
+                && string.Equals(activeEmail.Trim(), slotEmail.Trim(), StringComparison.OrdinalIgnoreCase);
 
             if (isActive)
             {
@@ -990,8 +1184,10 @@ public sealed partial class SettingsForm : Form
             switchBtn.Invalidate();
         }
 
-        ApplySlot(_agy1StatusBadge, _agy1SwitchBtn, _draft.AntigravityAccount1.Email);
-        ApplySlot(_agy2StatusBadge, _agy2SwitchBtn, _draft.AntigravityAccount2.Email);
+        ApplySlot(_codex1StatusBadge, _codex1SwitchBtn, _draft.CodexAccount1.Email, _activeCodexEmail);
+        ApplySlot(_codex2StatusBadge, _codex2SwitchBtn, _draft.CodexAccount2.Email, _activeCodexEmail);
+        ApplySlot(_agy1StatusBadge, _agy1SwitchBtn, _draft.AntigravityAccount1.Email, _activeAntigravityEmail);
+        ApplySlot(_agy2StatusBadge, _agy2SwitchBtn, _draft.AntigravityAccount2.Email, _activeAntigravityEmail);
     }
 
     private string UiFontFamilyName() =>
@@ -1073,9 +1269,14 @@ public sealed partial class SettingsForm : Form
             foreach (TabPage tab in _tabs.TabPages)
                 tab.Font = uiFont;
             _aboutTitle.Font = new Font(UiFontFamilyName(), Math.Max(11f, 15f * z), FontStyle.Bold);
+            _codexActiveStatusLabel.Font = new Font(UiFontFamilyName(), Math.Max(8f, 10f * z), FontStyle.Bold);
+            _codex1StatusBadge.Font = new Font(UiFontFamilyName(), Math.Max(7.5f, 9.5f * z), FontStyle.Bold);
+            _codex2StatusBadge.Font = new Font(UiFontFamilyName(), Math.Max(7.5f, 9.5f * z), FontStyle.Bold);
             _agyActiveStatusLabel.Font = new Font(UiFontFamilyName(), Math.Max(8f, 10f * z), FontStyle.Bold);
             _agy1StatusBadge.Font = new Font(UiFontFamilyName(), Math.Max(7.5f, 9.5f * z), FontStyle.Bold);
             _agy2StatusBadge.Font = new Font(UiFontFamilyName(), Math.Max(7.5f, 9.5f * z), FontStyle.Bold);
+            if (_accountsSegmentBar is not null)
+                _accountsSegmentBar.Height = Math.Max(34, (int)Math.Round(42 * z));
             _tabs.ItemSize = new Size(Math.Max(34, (int)Math.Round(44 * z)), Math.Max(98, (int)Math.Round(126 * z)));
             int rowH = Math.Max(40, (int)Math.Round(52 * z));
             foreach (SettingsRow row in _responsiveRows)
@@ -1253,14 +1454,29 @@ public sealed partial class SettingsForm : Form
                 _aboutDescription.MaximumSize = new Size(inner, 0);
             if (activeTab == _accountsTab)
             {
+                if (_accountsSegmentBar is not null) _accountsSegmentBar.Width = available;
+                if (_codexAccountsPanel is not null)
+                {
+                    _codexAccountsPanel.MaximumSize = new Size(available, 0);
+                    _codexAccountsPanel.Width = available;
+                }
+                if (_agyAccountsPanel is not null)
+                {
+                    _agyAccountsPanel.MaximumSize = new Size(available, 0);
+                    _agyAccountsPanel.Width = available;
+                }
                 int textBoxW = Math.Clamp(inner - 170, 140, 440);
                 _codexPath.Width = textBoxW;
                 _agyPath.Width = textBoxW;
-                int agyFieldW = Math.Clamp(inner - 170, 150, 380);
-                _agy1Label.Width = agyFieldW;
-                _agy1Email.Width = agyFieldW;
-                _agy2Label.Width = agyFieldW;
-                _agy2Email.Width = agyFieldW;
+                int fieldW = Math.Clamp(inner - 170, 150, 380);
+                _codex1Label.Width = fieldW;
+                _codex1Email.Width = fieldW;
+                _codex2Label.Width = fieldW;
+                _codex2Email.Width = fieldW;
+                _agy1Label.Width = fieldW;
+                _agy1Email.Width = fieldW;
+                _agy2Label.Width = fieldW;
+                _agy2Email.Width = fieldW;
                 int agyComboW = Math.Clamp(inner - 170, 160, 380);
                 _agy1ChromeProfile.Width = agyComboW;
                 _agy2ChromeProfile.Width = agyComboW;
@@ -1369,12 +1585,17 @@ public sealed partial class SettingsForm : Form
         "DataSourcesSection" => L("数据源与监控项", "Sources & Metrics"),
         "SourceCodex" => L("Codex CLI（ChatGPT 5H / WK）", "Codex CLI (ChatGPT 5H / WK)"),
         "SourceCodexActivity" => L("显示 Codex 活动状态圆点", "Show Codex activity dot"),
+        "SourceCodexAccount2" => L("启用 Codex 账号 2（双号同屏）", "Enable Codex Account 2 (dual bar)"),
         "SourceAntigravity" => L("Antigravity CLI（agy）", "Antigravity CLI (agy)"),
         "SourceAgyGemini" => L("账号 1 · 显示 Gemini（5H / WK）", "Account 1 · Show Gemini (5H / WK)"),
         "SourceAgyClaude" => L("账号 1 · 显示 Claude（5H / WK）", "Account 1 · Show Claude (5H / WK)"),
         "SourceAgyAccount2" => L("启用 Antigravity 账号 2（双号同屏）", "Enable Antigravity Account 2 (dual bar)"),
         "SourceAgy2Gemini" => L("账号 2 · 显示 Gemini（5H / WK）", "Account 2 · Show Gemini (5H / WK)"),
         "SourceAgy2Claude" => L("账号 2 · 显示 Claude（5H / WK）", "Account 2 · Show Claude (5H / WK)"),
+        "CodexStatusSection" => L("当前 Codex 登录状态", "Codex Sign-in Status"),
+        "CodexAccount1Section" => L("Codex 账号 1", "Codex Account 1"),
+        "CodexAccount2Section" => L("Codex 账号 2", "Codex Account 2"),
+        "CodexEmailRow" => L("ChatGPT 邮箱", "ChatGPT Email"),
         "AgyStatusSection" => L("当前 Antigravity 登录状态", "Antigravity Sign-in Status"),
         "AgyAccount1Section" => L("Antigravity 账号 1", "Antigravity Account 1"),
         "AgyAccount2Section" => L("Antigravity 账号 2", "Antigravity Account 2"),
@@ -1397,8 +1618,10 @@ public sealed partial class SettingsForm : Form
         "MetricColorsSection" => L("各项目进度条颜色", "Bar Colors"),
         "DefaultColorfulPalette" => L("默认彩色配色", "Default colorful palette"),
         "ResetColorfulAction" => L("恢复彩色", "Restore colorful"),
-        "Color_CodexFiveHour" => "ChatGPT · 5H",
-        "Color_CodexWeekly" => "ChatGPT · WK",
+        "Color_CodexFiveHour" => _draft.HasTwoCodexAccountsEnabled() ? "ChatGPT ① · 5H" : "ChatGPT · 5H",
+        "Color_CodexWeekly" => _draft.HasTwoCodexAccountsEnabled() ? "ChatGPT ① · WK" : "ChatGPT · WK",
+        "Color_Codex2FiveHour" => "ChatGPT ② · 5H",
+        "Color_Codex2Weekly" => "ChatGPT ② · WK",
         "Color_GeminiFiveHour" => "Gemini ① · 5H",
         "Color_GeminiWeekly" => "Gemini ① · WK",
         "Color_ClaudeFiveHour" => "Claude ① · 5H",
@@ -1416,8 +1639,10 @@ public sealed partial class SettingsForm : Form
 
     private string ItemDisplayName(DisplayItemId item) => item switch
     {
-        DisplayItemId.CodexFiveHour => "ChatGPT · 5H",
-        DisplayItemId.CodexWeekly => "ChatGPT · WK",
+        DisplayItemId.CodexFiveHour => _draft.HasTwoCodexAccountsEnabled() ? "ChatGPT ① · 5H" : "ChatGPT · 5H",
+        DisplayItemId.CodexWeekly => _draft.HasTwoCodexAccountsEnabled() ? "ChatGPT ① · WK" : "ChatGPT · WK",
+        DisplayItemId.Codex2FiveHour => "ChatGPT ② · 5H",
+        DisplayItemId.Codex2Weekly => "ChatGPT ② · WK",
         DisplayItemId.GeminiFiveHour => "Gemini ① · 5H",
         DisplayItemId.GeminiWeekly => "Gemini ① · WK",
         DisplayItemId.ClaudeFiveHour => "Claude ① · 5H",
@@ -1435,6 +1660,7 @@ public sealed partial class SettingsForm : Form
     private static CompactBarRenderer.ProviderKind ItemProvider(DisplayItemId item) => item switch
     {
         DisplayItemId.CodexFiveHour or DisplayItemId.CodexWeekly => CompactBarRenderer.ProviderKind.ChatGpt,
+        DisplayItemId.Codex2FiveHour or DisplayItemId.Codex2Weekly => CompactBarRenderer.ProviderKind.ChatGpt2,
         DisplayItemId.GeminiFiveHour or DisplayItemId.GeminiWeekly => CompactBarRenderer.ProviderKind.Gemini,
         DisplayItemId.ClaudeFiveHour or DisplayItemId.ClaudeWeekly => CompactBarRenderer.ProviderKind.Claude,
         DisplayItemId.Gemini2FiveHour or DisplayItemId.Gemini2Weekly => CompactBarRenderer.ProviderKind.Gemini2,

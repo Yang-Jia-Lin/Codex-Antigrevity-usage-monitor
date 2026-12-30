@@ -219,6 +219,26 @@ public static class SettingsStore
             settings.LayoutMode = BarLayoutMode.TwoRowGrouped;
             settings.GlobalPresentation = settings.FiveHour?.Presentation ?? MetricPresentation.PercentAndBar;
         }
+        settings.CodexAccount1 ??= new CodexAccountConfig { Label = "主号", Enabled = true };
+        settings.CodexAccount1.Enabled = true;
+        settings.CodexAccount2 ??= new CodexAccountConfig { Label = "小号", Enabled = false };
+        if (storedVersion < 7)
+        {
+            var gList = settings.GroupOrder.Where(g => g != DisplayGroupId.Codex2).ToList();
+            int codexIdx = gList.IndexOf(DisplayGroupId.Codex);
+            gList.Insert(codexIdx >= 0 ? codexIdx + 1 : 0, DisplayGroupId.Codex2);
+            int gemIdx = gList.IndexOf(DisplayGroupId.Gemini);
+            if (gemIdx >= 0 && gList.Remove(DisplayGroupId.Gemini2))
+                gList.Insert(gemIdx + 1, DisplayGroupId.Gemini2);
+            settings.GroupOrder = gList.ToArray();
+
+            var iList = settings.ItemOrder.Where(i => i is not (DisplayItemId.Codex2FiveHour or DisplayItemId.Codex2Weekly)).ToList();
+            int codexWIdx = iList.IndexOf(DisplayItemId.CodexWeekly);
+            int insertAt = codexWIdx >= 0 ? codexWIdx + 1 : 0;
+            iList.Insert(insertAt, DisplayItemId.Codex2FiveHour);
+            iList.Insert(insertAt + 1, DisplayItemId.Codex2Weekly);
+            settings.ItemOrder = iList.ToArray();
+        }
         settings.AntigravityAccount1 ??= new AntigravityAccountConfig
         {
             Label = "账号 1",
@@ -248,6 +268,8 @@ public static class SettingsStore
         settings.CompactBarScalePercent = Math.Clamp(settings.CompactBarScalePercent, 50, 200);
         settings.FiveHour ??= new MetricSettings();
         settings.Weekly ??= new MetricSettings { FillColor = "#77A8FF" };
+        settings.Codex2FiveHour ??= new MetricSettings { FillColor = "#2DD4BF" };
+        settings.Codex2Weekly ??= new MetricSettings { FillColor = "#60A5FA" };
         settings.GeminiFiveHour ??= new MetricSettings { FillColor = "#5AA9FF" };
         settings.GeminiWeekly ??= new MetricSettings { FillColor = "#A68BFF" };
         settings.ClaudeFiveHour ??= new MetricSettings { FillColor = "#E58E65" };

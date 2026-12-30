@@ -177,7 +177,10 @@ internal sealed class ProviderHoverPopup : Form
 
         int y = padY;
         var iconRect = new Rectangle(padX, y + (headerHeight - iconSize) / 2, iconSize, iconSize);
-        CompactBarRenderer.DrawProviderIcon(g, provider, iconRect, light, scale, showSlotBadge: settings.HasTwoAntigravityAccountsEnabled());
+        bool showBadge = provider is CompactBarRenderer.ProviderKind.ChatGpt or CompactBarRenderer.ProviderKind.ChatGpt2
+            ? settings.HasTwoCodexAccountsEnabled()
+            : settings.HasTwoAntigravityAccountsEnabled();
+        CompactBarRenderer.DrawProviderIcon(g, provider, iconRect, light, scale, showSlotBadge: showBadge);
 
         var nameRect = new Rectangle(iconRect.Right + S(6, scale), y, width - iconRect.Right - padX, headerHeight);
         DrawText(g, model.Title, headerFont, nameRect, primaryText, StringAlignment.Near);
@@ -296,8 +299,88 @@ internal sealed class ProviderHoverPopup : Form
                 "WK", FormatPercent(pWk, settings.PercentageMode), FormatAgyReset(wWk), Dot(mWk, fbWk));
         }
 
+        CardModel BuildCodexCard(int slot, CodexAccountConfig acct, CodexAccountUsageSnapshot? rawSnap,
+            QuotaWindow? fallback5h, QuotaWindow? fallbackWk, MetricSettings m5h, Color fb5h, MetricSettings mWk, Color fbWk)
+        {
+            bool dual = settings.HasTwoCodexAccountsEnabled();
+            string title = dual ? $"ChatGPT · {acct.DisplayName(slot)}" : "ChatGPT";
+            string? email = !string.IsNullOrWhiteSpace(rawSnap?.AccountEmail)
+                ? rawSnap!.AccountEmail
+                : !string.IsNullOrWhiteSpace(acct.Email) ? acct.Email.Trim() : (slot == 1 ? snapshot.ActiveCodexEmail : null);
+            string? plan = !string.IsNullOrWhiteSpace(rawSnap?.PlanType)
+                ? rawSnap!.PlanType
+                : (slot == 1 ? snapshot.ActiveCodexPlanType : null);
+            string? planDisplay = string.IsNullOrWhiteSpace(plan)
+                ? null
+                : char.ToUpperInvariant(plan[0]) + plan[1..];
+            string? subtitle = (email, planDisplay) switch
+            {
+                ({ Length: > 0 } e, { Length: > 0 } p) => $"{e} · {p}",
+                ({ Length: > 0 } e, _) => e,
+                (_, { Length: > 0 } p) => p,
+                _ => null
+            };
+
+            QuotaWindow? w5h = rawSnap is not null ? rawSnap.FiveHour : fallback5h;
+            QuotaWindow? wWk = rawSnap is not null ? rawSnap.Weekly : fallbackWk;
+            bool isCached = rawSnap is null ? (slot == 2) : rawSnap.IsCached;
+            bool hasQuota = rawSnap?.HasAnyQuota == true || (slot == 1 && (w5h is not null || wWk is not null));
+
+            string badgeText;
+            Color badgeDot;
+            if (!dual && !isCached)
+            {
+                string stateKey = activityState switch
+                {
+                    CodexActivityState.Working => "ActivityWorking",
+                    CodexActivityState.Completed => "ActivityCompleted",
+                    CodexActivityState.Interrupted => "ActivityInterrupted",
+                    _ => "ActivityUnknown"
+                };
+                badgeText = Localization.Text(settings.Language, stateKey);
+                badgeDot = CompactBarRenderer.ActivityColor(settings, activityState, activityPulseBright: true);
+            }
+            else if (!isCached && hasQuota)
+            {
+                badgeText = zh ? "实时" : "Live";
+                badgeDot = Color.FromArgb(74, 222, 128);
+            }
+            else if (hasQuota)
+            {
+                string age = FormatAge(rawSnap?.UpdatedAt ?? snapshot.UpdatedAt, now, zh);
+                badgeText = zh ? $"缓存 · {age}" : $"Cached · {age}";
+                badgeDot = Color.FromArgb(148, 163, 184);
+            }
+            else
+            {
+                badgeText = zh ? "待切换获取" : "Switch to fetch";
+                badgeDot = Color.FromArgb(148, 163, 184);
+            }
+
+            string FormatCodexReset(QuotaWindow? rawWindow)
+            {
+                if (rawWindow is null) return isCached && !hasQuota
+                    ? (zh ? "切换至此号后自动同步" : "Switch to sync")
+                    : Localization.Text(settings.Language, "Unavailable");
+                if (isCached && (rawWindow.IsProjectedReset || rawWindow.IsResetPassed(now)))
+                    return zh ? "✓ 已回血 (100%)" : "✓ Reset (100%)";
+                return FormatDetailedReset(rawWindow, settings.Language);
+            }
+
+            QuotaWindow? p5h = isCached ? w5h?.ProjectAt(now) : w5h;
+            QuotaWindow? pWk = isCached ? wWk?.ProjectAt(now) : wWk;
+            return new CardModel(title, subtitle, badgeText, badgeDot,
+                "5H", FormatPercent(p5h, settings.PercentageMode), FormatCodexReset(w5h), Dot(m5h, fb5h),
+                "WK", FormatPercent(pWk, settings.PercentageMode), FormatCodexReset(wWk), Dot(mWk, fbWk));
+        }
+
         switch (provider)
         {
+            case CompactBarRenderer.ProviderKind.ChatGpt2:
+                return BuildCodexCard(2, settings.CodexAccount2, snapshot.CodexSecondary,
+                    null, null,
+                    settings.Codex2FiveHour, Color.FromArgb(45, 212, 191),
+                    settings.Codex2Weekly, Color.FromArgb(96, 165, 250));
             case CompactBarRenderer.ProviderKind.Gemini:
                 return BuildAgyCard("Gemini", 1, settings.AntigravityAccount1, snapshot.Antigravity,
                     snapshot.Antigravity?.GeminiFiveHour, snapshot.Antigravity?.GeminiWeekly,
@@ -338,19 +421,10 @@ internal sealed class ProviderHoverPopup : Form
                     "RAM", ramPct, zh ? "内存占用" : "Memory", Dot(settings.Memory, Color.FromArgb(245, 169, 98)));
             }
             default:
-            {
-                string stateKey = activityState switch
-                {
-                    CodexActivityState.Working => "ActivityWorking",
-                    CodexActivityState.Completed => "ActivityCompleted",
-                    CodexActivityState.Interrupted => "ActivityInterrupted",
-                    _ => "ActivityUnknown"
-                };
-                Color dot = CompactBarRenderer.ActivityColor(settings, activityState, activityPulseBright: true);
-                return new CardModel("ChatGPT", null, Localization.Text(settings.Language, stateKey), dot,
-                    "5H", FormatPercent(snapshot.FiveHour, settings.PercentageMode), FormatDetailedReset(snapshot.FiveHour, settings.Language), Dot(settings.FiveHour, Color.FromArgb(98, 214, 167)),
-                    "WK", FormatPercent(snapshot.Weekly, settings.PercentageMode), FormatDetailedReset(snapshot.Weekly, settings.Language), Dot(settings.Weekly, Color.FromArgb(119, 168, 255)));
-            }
+                return BuildCodexCard(1, settings.CodexAccount1, snapshot.CodexPrimary,
+                    snapshot.FiveHour, snapshot.Weekly,
+                    settings.FiveHour, Color.FromArgb(98, 214, 167),
+                    settings.Weekly, Color.FromArgb(119, 168, 255));
         }
     }
 

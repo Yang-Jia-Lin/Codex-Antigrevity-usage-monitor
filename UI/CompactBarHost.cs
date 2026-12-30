@@ -14,6 +14,7 @@ internal sealed class CompactBarHost : IDisposable
 
     public event EventHandler? SettingsRequested;
     public event EventHandler? RefreshRequested;
+    public event Action<int>? SwitchCodexAccountRequested;
     public event Action<int>? SwitchAntigravityAccountRequested;
     public event EventHandler? ResetTimeToggleRequested;
     public event Action<Point>? PositionChanged;
@@ -75,6 +76,7 @@ internal sealed class CompactBarHost : IDisposable
 
         form.SettingsRequested += (_, _) => NotifyOwner(() => SettingsRequested?.Invoke(this, EventArgs.Empty));
         form.RefreshRequested += (_, _) => NotifyOwner(() => RefreshRequested?.Invoke(this, EventArgs.Empty));
+        form.SwitchCodexAccountRequested += slot => NotifyOwner(() => SwitchCodexAccountRequested?.Invoke(slot));
         form.SwitchAntigravityAccountRequested += slot => NotifyOwner(() => SwitchAntigravityAccountRequested?.Invoke(slot));
         form.ResetTimeToggleRequested += (_, _) => NotifyOwner(() => ResetTimeToggleRequested?.Invoke(this, EventArgs.Empty));
         form.HideRequested += (_, _) => NotifyOwner(() => HideRequested?.Invoke(this, EventArgs.Empty));

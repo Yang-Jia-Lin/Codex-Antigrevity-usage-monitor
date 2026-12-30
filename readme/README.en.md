@@ -30,7 +30,7 @@
 ## Highlights
 
 - **Multi-Provider Local Quota Tracking**
-  - **Codex CLI (ChatGPT)**: Queries local `codex app-server` for 5-hour (5H) and weekly (WK) limits plus live activity dot—no webpage scraping or auth file edits.
+  - **Codex CLI (ChatGPT) — Dual-Account & Manual Switching**: Queries local `codex app-server` for 5H / WK limits, live activity dot, and `account/read` email/plan detection; supports side-by-side **Account 1 & Account 2** display (live active + cached standby with automatic reset-time recharge projection) and standard `codex logout` + `codex login` switching from the right-click menu or **Settings → Accounts**.
   - **Antigravity CLI (`agy`) — Dual-Account & Targeted Chrome Switching**: Queries local `agy --log-file NUL usage --json` for **Gemini** and **Claude** 5H / WK quotas; supports side-by-side **Account 1 & Account 2** display (live active account + cached standby with automatic reset-time recharge projection and `● Live` / `○ Cached` hover badges); auto-detects local Chrome profiles and switches accounts cleanly via official `agy logout` + `agy login --no-browser` opened in the bound Chrome profile.
   - **Claude Code (optional)**: Off by default; when enabled, reads local credentials silently without forcing sign-in.
   - **System Metrics (optional)**: CPU & RAM gauges with zero polling overhead when disabled.
@@ -56,8 +56,8 @@
 
 Grab the latest release from [GitHub Releases](https://github.com/Yang-Jia-Lin/Codex-Antigrevity-usage-monitor/releases/latest):
 
-- **`AIUsageMonitor-v2.1.2-win-x64.zip`**: Self-contained single-file package (no .NET runtime required).
-- **`AIUsageMonitor-v2.1.2-win-x64-portable.exe`**: Lightweight ~690 KB single-file executable (requires .NET 8 Desktop Runtime).
+- **`AIUsageMonitor-v2.2.0-win-x64.zip`**: Self-contained single-file package (no .NET runtime required).
+- **`AIUsageMonitor-v2.2.0-win-x64-portable.exe`**: Lightweight ~710 KB single-file executable (requires .NET 8 Desktop Runtime).
 
 Or build from source on Windows 10/11 with [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0):
 

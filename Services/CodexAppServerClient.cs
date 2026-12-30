@@ -28,6 +28,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     private DateTimeOffset _nextStartAttempt = DateTimeOffset.MinValue;
     private DateTime _authFileWriteTimeUtc = DateTime.MinValue;
     private volatile bool _authReloadRequired;
+    private string? _cachedAccountEmail;
+    private string? _cachedPlanType;
     private string? _lastError;
     private bool _disposing;
 
@@ -83,13 +85,78 @@ public sealed class CodexAppServerClient : IAsyncDisposable
                 AppLog.Warning($"Token usage query failed ({exception.GetType().Name}).");
             }
 
-            UsageSnapshot snapshot = ParseSnapshot(rateResult, usageResult);
+            string? email;
+            string? planType;
+            lock (_processLock)
+            {
+                email = _cachedAccountEmail;
+                planType = _cachedPlanType;
+            }
+            if (string.IsNullOrWhiteSpace(email))
+            {
+                (email, planType) = await TryReadAccountInfoInternalAsync(cancellationToken);
+            }
+
+            UsageSnapshot snapshot = ParseSnapshot(rateResult, usageResult) with
+            {
+                ActiveCodexEmail = email,
+                ActiveCodexPlanType = planType
+            };
             return usageFailed ? snapshot with { TokenUsageStatus = "TokenQueryFailed" } : snapshot;
         }
         catch (Exception exception)
         {
             string detail = string.IsNullOrWhiteSpace(_lastError) ? exception.Message : _lastError!;
             return new UsageSnapshot(null, null, null, null, DateTimeOffset.Now, detail);
+        }
+    }
+
+    public async Task<(string? Email, string? PlanType)> RefreshAccountInfoAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (ShouldRestartForAuthReload())
+                RestartForAuthReload("Codex credentials changed on disk; restarting app-server to reload account info.");
+
+            await EnsureStartedAsync(cancellationToken);
+            return await TryReadAccountInfoInternalAsync(cancellationToken);
+        }
+        catch
+        {
+            return (null, null);
+        }
+    }
+
+    public void ForceRestartForAccountSwitch() =>
+        RestartForAuthReload("Switching Codex account; restarting app-server to load new credentials.");
+
+    private async Task<(string? Email, string? PlanType)> TryReadAccountInfoInternalAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            JsonElement accountResult = await RequestAsync("account/read", null, cancellationToken);
+            string? email = null;
+            string? planType = null;
+            if (accountResult.ValueKind == JsonValueKind.Object
+                && accountResult.TryGetProperty("account", out JsonElement accountObj)
+                && accountObj.ValueKind == JsonValueKind.Object)
+            {
+                if (accountObj.TryGetProperty("email", out JsonElement emailProp) && emailProp.ValueKind == JsonValueKind.String)
+                    email = emailProp.GetString()?.Trim();
+                if (accountObj.TryGetProperty("planType", out JsonElement planProp) && planProp.ValueKind == JsonValueKind.String)
+                    planType = planProp.GetString()?.Trim();
+            }
+
+            lock (_processLock)
+            {
+                _cachedAccountEmail = string.IsNullOrWhiteSpace(email) ? null : email;
+                _cachedPlanType = string.IsNullOrWhiteSpace(planType) ? null : planType;
+            }
+            return (_cachedAccountEmail, _cachedPlanType);
+        }
+        catch
+        {
+            return (null, null);
         }
     }
 
@@ -145,7 +212,10 @@ public sealed class CodexAppServerClient : IAsyncDisposable
                 _nextStartAttempt = DateTimeOffset.MinValue;
                 _authFileWriteTimeUtc = GetAuthFileWriteTimeUtc();
                 _authReloadRequired = false;
+                _cachedAccountEmail = null;
+                _cachedPlanType = null;
             }
+            await TryReadAccountInfoInternalAsync(cancellationToken);
             AppLog.Info("Codex app-server initialized.");
         }
         catch (Exception exception)
@@ -467,6 +537,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             _process = null;
             _outputTask = null;
             _errorTask = null;
+            _cachedAccountEmail = null;
+            _cachedPlanType = null;
         }
 
         process.Exited -= ProcessExited;
@@ -539,6 +611,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             _consecutiveFailures = 0;
             _nextStartAttempt = DateTimeOffset.MinValue;
             _authReloadRequired = false;
+            _cachedAccountEmail = null;
+            _cachedPlanType = null;
             _lastError = null;
         }
         if (process is null)
@@ -626,7 +700,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         return startInfo;
     }
 
-    private static string ResolveExecutable(string configuredExecutable)
+    internal static string ResolveExecutable(string configuredExecutable)
     {
         string resolved = ResolvePathCandidate(configuredExecutable);
         if (OperatingSystem.IsWindows()

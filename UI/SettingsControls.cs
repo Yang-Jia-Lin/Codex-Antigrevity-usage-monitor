@@ -201,6 +201,7 @@ internal sealed class SettingsScrollHost : Control
     }
 
     internal void ScrollBy(int delta) => SetOffset(_offset + delta);
+    internal void ResetScroll() => SetOffset(0);
     private void SetOffset(int value)
     {
         if (_content is null) return;
