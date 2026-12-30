@@ -795,7 +795,7 @@ public sealed partial class SettingsForm : Form
 
     private void UpdateDependentControls()
     {
-        _showActivityPanel.Enabled = _enableCodex.Checked;
+        _showActivityPanel.Enabled = _enableCodex.Checked || _enableAntigravity.Checked;
         _enableCodexAccount2.Enabled = _enableCodex.Checked;
         _codex1SwitchBtn.Enabled = _enableCodex.Checked;
         _codex2SwitchBtn.Enabled = _enableCodex.Checked;
@@ -1663,7 +1663,7 @@ public sealed partial class SettingsForm : Form
         "AgyExecutable" => L("Antigravity CLI (agy)", "Antigravity CLI (agy)"),
         "DataSourcesSection" => L("数据源与监控项", "Sources & Metrics"),
         "SourceCodex" => L("Codex CLI（ChatGPT 5H / WK）", "Codex CLI (ChatGPT 5H / WK)"),
-        "SourceCodexActivity" => L("显示 Codex 活动状态圆点", "Show Codex activity dot"),
+        "SourceCodexActivity" => L("显示实时运行状态圆点（Codex / Gemini）", "Show live activity dots (Codex / Gemini)"),
         "SourceCodexAccount2" => L("启用 Codex 账号 2（双号同屏）", "Enable Codex Account 2 (dual bar)"),
         "SourceAntigravity" => L("Antigravity CLI（agy）", "Antigravity CLI (agy)"),
         "SourceAgyGemini" => L("账号 1 · 显示 Gemini（5H / WK）", "Account 1 · Show Gemini (5H / WK)"),

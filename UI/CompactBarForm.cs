@@ -37,7 +37,7 @@ public sealed class CompactBarForm : Form
     private uint _renderBitmapDpi;
     private UsageSnapshot _snapshot = UsageSnapshot.Waiting;
     private SystemUsageSnapshot _systemUsage = SystemUsageSnapshot.Empty;
-    private CodexActivityState _activityState = CodexActivityState.Unknown;
+    private ProviderActivityStates _activityStates = ProviderActivityStates.Unknown;
     private bool _activityPulseBright = true;
     private bool _dragging;
     private bool _renderingSuspended;
@@ -118,7 +118,7 @@ public sealed class CompactBarForm : Form
         MouseDoubleClick += (_, _) => SettingsRequested?.Invoke(this, EventArgs.Empty);
         _activityPulseTimer.Tick += (_, _) =>
         {
-            if (_activityState != CodexActivityState.Working || !_settings.ShowActivityPanel
+            if (!_activityStates.AnyWorking || !_settings.ShowActivityPanel
                 || !Visible || _renderingSuspended || _dragging)
                 return;
             _activityPulseBright = !_activityPulseBright;
@@ -326,11 +326,14 @@ public sealed class CompactBarForm : Form
         RenderAtStoredPosition(updateZOrder: true);
     }
 
-    public void UpdateActivity(CodexActivityState state)
+    public void UpdateActivity(CodexActivityState state) =>
+        UpdateActivities(new ProviderActivityStates(state, _activityStates.Codex2, _activityStates.Antigravity));
+
+    public void UpdateActivities(ProviderActivityStates states)
     {
-        if (_activityState == state)
+        if (_activityStates == states)
             return;
-        _activityState = state;
+        _activityStates = states;
         _activityPulseBright = true;
         UpdateActivityAnimation();
         if (!_renderingSuspended && Visible && !_dragging)
@@ -354,7 +357,7 @@ public sealed class CompactBarForm : Form
 
     private void UpdateActivityAnimation()
     {
-        bool animate = _activityState == CodexActivityState.Working
+        bool animate = _activityStates.AnyWorking
                        && _settings.ShowActivityPanel
                        && _settings.ShowCompactBar
                        && Visible
@@ -628,8 +631,9 @@ public sealed class CompactBarForm : Form
             _snapshot,
             _systemUsage,
             scale,
+            regions: null,
             themeResolved: true,
-            activityState: _activityState,
+            activityStates: _activityStates,
             activityPulseBright: _activityPulseBright);
         _providerColumns = CompactBarRenderer.GetProviderColumns(
             RenderSettings(),
@@ -689,6 +693,14 @@ public sealed class CompactBarForm : Form
             Math.Max(1, (int)Math.Round(hit.Bounds.Width * userScale)),
             Height);
 
+        CodexActivityState hoverState = hit.Provider switch
+        {
+            CompactBarRenderer.ProviderKind.ChatGpt => _activityStates.Codex1,
+            CompactBarRenderer.ProviderKind.ChatGpt2 => _activityStates.Codex2,
+            CompactBarRenderer.ProviderKind.Gemini or CompactBarRenderer.ProviderKind.Claude
+                or CompactBarRenderer.ProviderKind.Gemini2 or CompactBarRenderer.ProviderKind.Claude2 => _activityStates.Antigravity,
+            _ => CodexActivityState.Unknown
+        };
         uint dpi = _renderBitmapDpi > 0 ? _renderBitmapDpi : (uint)Math.Max(96, DeviceDpi);
         _hoverPopup.ShowForProvider(
             hit.Provider,
@@ -697,7 +709,7 @@ public sealed class CompactBarForm : Form
             RenderSettings(),
             _snapshot,
             _systemUsage,
-            _activityState,
+            hoverState,
             _renderScale,
             dpi);
     }

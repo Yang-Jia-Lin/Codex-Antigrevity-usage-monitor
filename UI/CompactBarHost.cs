@@ -42,6 +42,9 @@ internal sealed class CompactBarHost : IDisposable
     public void UpdateActivity(CodexActivityState state) =>
         Post(form => form.UpdateActivity(state));
 
+    public void UpdateActivities(ProviderActivityStates states) =>
+        Post(form => form.UpdateActivities(states));
+
     public void ApplyLanguage() => Post(form => form.ApplyLanguage());
 
     public void BeginPreview() => Post(form => form.BeginPreview());

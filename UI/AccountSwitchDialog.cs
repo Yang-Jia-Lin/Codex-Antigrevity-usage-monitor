@@ -63,12 +63,13 @@ internal sealed class AccountSwitchDialog : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
-        ShowInTaskbar = false;
-        StartPosition = FormStartPosition.CenterParent;
-        TopMost = true;
+        ShowInTaskbar = true;
+        StartPosition = FormStartPosition.Manual;
+        TopMost = false;
         BackColor = bg;
         ForeColor = fg;
         ClientSize = new Size(560, 330);
+        PlaceBottomRight();
 
         var card = new Panel
         {
@@ -343,6 +344,14 @@ internal sealed class AccountSwitchDialog : Form
             _pendingCodeTcs = null;
         }
         Close();
+    }
+
+    private void PlaceBottomRight()
+    {
+        Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Location = new Point(
+            Math.Max(area.Left + 16, area.Right - Width - 24),
+            Math.Max(area.Top + 16, area.Bottom - Height - 24));
     }
 
     private void RunOnUi(Action action)

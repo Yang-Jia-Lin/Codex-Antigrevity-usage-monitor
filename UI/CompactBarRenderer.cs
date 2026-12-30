@@ -84,7 +84,13 @@ internal static class CompactBarRenderer
 
     internal static void DrawWithRegions(Graphics graphics, Size size, AppSettings settings, UsageSnapshot snapshot,
         SystemUsageSnapshot systemUsage, float scale, List<HitRegion>? regions = null, bool themeResolved = false,
-        CodexActivityState activityState = CodexActivityState.Unknown, bool activityPulseBright = true)
+        CodexActivityState activityState = CodexActivityState.Unknown, bool activityPulseBright = true) =>
+        DrawWithRegions(graphics, size, settings, snapshot, systemUsage, scale, regions, themeResolved,
+            new ProviderActivityStates(activityState, CodexActivityState.Unknown, CodexActivityState.Unknown), activityPulseBright);
+
+    internal static void DrawWithRegions(Graphics graphics, Size size, AppSettings settings, UsageSnapshot snapshot,
+        SystemUsageSnapshot systemUsage, float scale, List<HitRegion>? regions, bool themeResolved,
+        ProviderActivityStates activityStates, bool activityPulseBright = true)
     {
         if (!themeResolved)
             settings = AppearanceTheme.Resolve(settings);
@@ -97,6 +103,7 @@ internal static class CompactBarRenderer
 
         bool lightTheme = CompactBarTheme.IsLight(settings.ThemeVariant);
         Color foreground = CompactBarTheme.Foreground(settings.CodexPalette, settings.ThemeVariant);
+        Color barBg = HexColor.ParseOrDefault(settings.BackgroundColor, lightTheme ? Color.FromArgb(245, 247, 250) : Color.FromArgb(24, 26, 31));
         bool twoCodex = settings.HasTwoCodexAccountsEnabled();
         bool twoAgy = settings.HasTwoAntigravityAccountsEnabled();
 
@@ -120,6 +127,18 @@ internal static class CompactBarRenderer
                     iconSize);
                 bool showBadge = badge.Provider is ProviderKind.ChatGpt or ProviderKind.ChatGpt2 ? twoCodex : twoAgy;
                 DrawProviderIcon(graphics, badge.Provider, iconRect, lightTheme, scale, showBadge, badge.IsStandby);
+
+                // Top-right micro activity dot on active live AI providers (symmetrical with bottom-right 1/2 badge).
+                if (settings.ShowActivityPanel && !badge.IsStandby && badge.Provider is not (ProviderKind.System or ProviderKind.ClaudeCode))
+                {
+                    CodexActivityState providerState = badge.Provider switch
+                    {
+                        ProviderKind.ChatGpt => activityStates.Codex1,
+                        ProviderKind.ChatGpt2 => activityStates.Codex2,
+                        _ => activityStates.Antigravity
+                    };
+                    DrawActivityCornerDot(graphics, iconRect, settings, providerState, lightTheme, barBg, scale, activityPulseBright);
+                }
             }
         }
 
@@ -143,9 +162,6 @@ internal static class CompactBarRenderer
             DrawLinearMetric(graphics, bounds, row, style, settings.GlobalPresentation,
                 settings.ThemeVariant, settings.CodexPalette, scale, primaryFont, titleWidth);
         }
-
-        if (!bar.ActivityBounds.IsEmpty)
-            DrawActivity(graphics, bar.ActivityBounds, settings, activityState, scale, activityPulseBright);
     }
 
     private static ComputedBar ComputeBar(
@@ -160,7 +176,6 @@ internal static class CompactBarRenderer
 
         int outerPad = S(2, scale);
         int colGap = S(ProviderColumnGap, scale);
-        bool showActivity = settings.EnableCodex && settings.ShowActivityPanel;
 
         if (settings.LayoutMode == BarLayoutMode.SingleRowFlat)
         {
@@ -217,19 +232,10 @@ internal static class CompactBarRenderer
                 visibleCount++;
             }
 
-            Rectangle activityBounds = Rectangle.Empty;
-            if (showActivity)
-            {
-                if (visibleCount > 0) cursorX += S(4, scale);
-                activityBounds = new Rectangle(cursorX, outerPad, S(12, scale), rowH);
-                hoverColumns.Add(new ProviderColumnBounds(ProviderKind.ChatGpt, activityBounds));
-                cursorX += S(12, scale);
-            }
-
-            Size total = visibleCount == 0 && activityBounds.IsEmpty
+            Size total = visibleCount == 0
                 ? new Size(1, 1)
                 : new Size(cursorX + outerPad, rowH + outerPad * 2);
-            return new ComputedBar(hoverColumns, badges, rows, activityBounds, total);
+            return new ComputedBar(hoverColumns, badges, rows, Rectangle.Empty, total);
         }
         else
         {
@@ -291,19 +297,10 @@ internal static class CompactBarRenderer
                     new Rectangle(colStartX, outerPad, cursorX - colStartX, totalContentH)));
             }
 
-            Rectangle activityBounds = Rectangle.Empty;
-            if (showActivity)
-            {
-                if (activeGroups.Count > 0) cursorX += S(4, scale);
-                activityBounds = new Rectangle(cursorX, outerPad, S(12, scale), totalContentH);
-                hoverColumns.Add(new ProviderColumnBounds(ProviderKind.ChatGpt, activityBounds));
-                cursorX += S(12, scale);
-            }
-
-            Size total = activeGroups.Count == 0 && activityBounds.IsEmpty
+            Size total = activeGroups.Count == 0
                 ? new Size(1, 1)
                 : new Size(cursorX + outerPad, totalContentH + outerPad * 2);
-            return new ComputedBar(hoverColumns, badges, rows, activityBounds, total);
+            return new ComputedBar(hoverColumns, badges, rows, Rectangle.Empty, total);
         }
     }
 
@@ -528,37 +525,42 @@ internal static class CompactBarRenderer
         }
     }
 
-    private static Rectangle DrawActivity(Graphics graphics, Rectangle bounds, AppSettings settings,
-        CodexActivityState state, float scale, bool activityPulseBright)
+    private static void DrawActivityCornerDot(
+        Graphics graphics,
+        Rectangle iconBounds,
+        AppSettings settings,
+        CodexActivityState state,
+        bool lightTheme,
+        Color barBackground,
+        float scale,
+        bool activityPulseBright)
     {
         Color color = ActivityColor(settings, state, activityPulseBright);
-        int diameter = Math.Max(S(6, scale), Math.Min(bounds.Width - S(2, scale), S(8, scale)));
-        int travel = Math.Max(0, bounds.Height - diameter - S(2, scale));
-        int y = bounds.Y + S(1, scale)
-                + (int)Math.Round(travel * (100 - Math.Clamp(settings.ActivityDotPositionPercent, 0, 100)) / 100d);
-        var dot = new Rectangle(bounds.X + (bounds.Width - diameter) / 2, y, diameter, diameter);
+        int dotSize = Math.Max(5, (int)Math.Round(5.5f * scale));
+        var dotRect = new Rectangle(
+            iconBounds.Right - dotSize + S(2, scale),
+            iconBounds.Top - S(2, scale),
+            dotSize,
+            dotSize);
         SmoothingMode old = graphics.SmoothingMode;
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var brush = new SolidBrush(color);
-        if (state == CodexActivityState.Unknown)
+        try
         {
-            using var pen = new Pen(color, Math.Max(1, S(1, scale)));
-            graphics.DrawEllipse(pen, dot);
+            // Subtle separating halo ring matching the bar tone.
+            Color halo = lightTheme ? Color.FromArgb(220, 248, 250, 252) : Color.FromArgb(235, 22, 24, 29);
+            using (var haloBrush = new SolidBrush(halo))
+                graphics.FillEllipse(haloBrush, dotRect.X - 1, dotRect.Y - 1, dotRect.Width + 2, dotRect.Height + 2);
+            using (var brush = new SolidBrush(color))
+                graphics.FillEllipse(brush, dotRect);
         }
-        else
+        finally
         {
-            graphics.FillEllipse(brush, dot);
+            graphics.SmoothingMode = old;
         }
-        graphics.SmoothingMode = old;
-        return dot;
     }
 
     internal static Color ActivityColor(AppSettings settings, CodexActivityState state, bool activityPulseBright = true)
     {
-        Color foreground = CompactBarTheme.Foreground(settings.CodexPalette, settings.ThemeVariant);
-        Color accent = HexColor.ParseOrDefault(
-            CompactBarPaletteCatalog.Get(settings.CodexPalette, settings.ThemeVariant).Accent,
-            foreground);
         string custom = state switch
         {
             CodexActivityState.Working => settings.ActivityWorkingColor,
@@ -568,15 +570,15 @@ internal static class CompactBarRenderer
         };
         Color fallback = state switch
         {
-            CodexActivityState.Working => accent,
-            CodexActivityState.Completed => Color.FromArgb(115, foreground),
-            CodexActivityState.Interrupted => Color.FromArgb(220, 224, 168, 78),
-            _ => Color.FromArgb(190, foreground)
+            CodexActivityState.Working => Color.FromArgb(255, 74, 222, 128),
+            CodexActivityState.Completed => Color.FromArgb(185, 148, 163, 184),
+            CodexActivityState.Interrupted => Color.FromArgb(245, 249, 115, 22),
+            _ => Color.FromArgb(165, 148, 163, 184)
         };
         Color color = HexColor.ParseOrDefault(custom, fallback);
         if (state != CodexActivityState.Working || activityPulseBright)
             return color;
-        return Color.FromArgb((int)Math.Round(color.A * 72d / 255d), color);
+        return Color.FromArgb((int)Math.Round(color.A * 82d / 255d), color);
     }
 
     private static void DrawTrack(
@@ -723,8 +725,9 @@ internal static class CompactBarRenderer
     {
         float cx = bounds.X + bounds.Width / 2f;
         float cy = bounds.Y + bounds.Height / 2f;
-        float r = Math.Min(bounds.Width, bounds.Height) * 0.50f;
-        float c = r * 0.28f;
+        // Optically enlarged 4-point star so its visual weight matches the solid ChatGPT spiral.
+        float r = Math.Min(bounds.Width, bounds.Height) * 0.61f;
+        float c = r * 0.29f;
 
         using var path = new GraphicsPath();
         var top = new PointF(cx, cy - r);
@@ -739,8 +742,8 @@ internal static class CompactBarRenderer
         path.CloseFigure();
 
         using var brush = new LinearGradientBrush(
-            new PointF(bounds.Left, bounds.Top),
-            new PointF(bounds.Right, bounds.Bottom),
+            new PointF(cx - r, cy - r),
+            new PointF(cx + r, cy + r),
             Color.FromArgb(alpha, 66, 133, 244),
             Color.FromArgb(alpha, 168, 112, 248));
         brush.InterpolationColors = new ColorBlend

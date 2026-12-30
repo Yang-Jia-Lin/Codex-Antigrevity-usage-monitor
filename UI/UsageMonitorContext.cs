@@ -24,6 +24,8 @@ public sealed class UsageMonitorContext : ApplicationContext
     private readonly UpdateService _updateService = new();
     private readonly QuotaNotificationTracker _quotaNotifications = new();
     private readonly CodexActivityMonitor _activityMonitor = new();
+    private CodexActivityMonitor _activityMonitorSecondary;
+    private readonly AntigravityActivityMonitor _agyActivityMonitor = new();
     private readonly ResetRefreshGate _resetRefreshGate = new();
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private CancellationTokenSource? _activeUpdateCancellation;
@@ -84,6 +86,7 @@ public sealed class UsageMonitorContext : ApplicationContext
         _ = Task.Run(Localization.WarmCache);
         _client = new CodexAppServerClient(_settings.CodexExecutable);
         _clientSecondary = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount2.ResolveCodexHomeDir(2));
+        _activityMonitorSecondary = new CodexActivityMonitor(Path.Combine(_clientSecondary.EffectiveCodexHome, "sessions"));
         _codexSwitcher = new CodexAccountSwitcher(_settings.CodexExecutable);
         _agyClient = new AntigravityUsageClient(_settings.AgyExecutable);
         _agySwitcher = new AntigravityAccountSwitcher(_settings.AgyExecutable);
@@ -572,10 +575,7 @@ public sealed class UsageMonitorContext : ApplicationContext
                 _ = switchTask.ContinueWith(_ => dialog.CompleteAndClose(), TaskScheduler.Default);
             };
 
-            if (ownerForm is { IsDisposed: false, Visible: true })
-                dialog.ShowDialog(ownerForm);
-            else
-                dialog.ShowDialog();
+            dialog.Show();
 
             try
             {
@@ -584,6 +584,10 @@ public sealed class UsageMonitorContext : ApplicationContext
             catch (OperationCanceledException)
             {
                 result = new CodexSwitchResult(false, "已取消登录。", slot == 1 && CodexAccountSwitcher.IsDesktopAppRunning());
+            }
+            finally
+            {
+                dialog.CompleteAndClose();
             }
 
             if (result.Success)
@@ -607,7 +611,8 @@ public sealed class UsageMonitorContext : ApplicationContext
             }
             else if (!dialog.UserCancellationToken.IsCancellationRequested)
             {
-                MessageBox.Show(result.Message, $"Codex 账号 {slot} 登录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                IWin32Window? msgOwner = ownerForm is { IsDisposed: false, Visible: true } ? ownerForm : null;
+                MessageBox.Show(msgOwner, result.Message, $"Codex 账号 {slot} 登录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
         finally
@@ -738,10 +743,7 @@ public sealed class UsageMonitorContext : ApplicationContext
                 }, TaskScheduler.Default);
             };
 
-            if (ownerForm is { IsDisposed: false, Visible: true })
-                dialog.ShowDialog(ownerForm);
-            else
-                dialog.ShowDialog();
+            dialog.Show();
 
             try
             {
@@ -750,6 +752,10 @@ public sealed class UsageMonitorContext : ApplicationContext
             catch (OperationCanceledException)
             {
                 result = new AccountSwitchResult(false, "已取消切换账号。", AntigravityAccountSwitcher.IsDesktopAppRunning());
+            }
+            finally
+            {
+                dialog.CompleteAndClose();
             }
 
             if (result.NeedsCliUpdate)
@@ -793,7 +799,8 @@ public sealed class UsageMonitorContext : ApplicationContext
             }
             else if (!dialog.UserCancellationToken.IsCancellationRequested)
             {
-                MessageBox.Show(result.Message, "Antigravity 切换账号", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                IWin32Window? msgOwner = ownerForm is { IsDisposed: false, Visible: true } ? ownerForm : null;
+                MessageBox.Show(msgOwner, result.Message, "Antigravity 切换账号", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
         finally
@@ -889,7 +896,8 @@ public sealed class UsageMonitorContext : ApplicationContext
             _ = RefreshAsync(manual: false);
         }
 
-        if (_settings.EnableCodex && _settings.ShowActivityPanel
+        if (_settings.ShowActivityPanel
+            && (_settings.EnableCodex || _settings.HasAnyAntigravityEnabled())
             && (tick - _lastActivitySampleTick >= 3000 || _lastActivitySampleTick == long.MinValue))
         {
             _lastActivitySampleTick = tick;
@@ -903,11 +911,25 @@ public sealed class UsageMonitorContext : ApplicationContext
     {
         try
         {
-            CodexActivityState state = await _activityMonitor.SampleAsync(
-                DateTimeOffset.UtcNow,
-                _lifetimeCancellation.Token);
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            CancellationToken ct = _lifetimeCancellation.Token;
+
+            Task<CodexActivityState> codex1Task = _settings.EnableCodex && _client.HasStoredCredentials()
+                ? _activityMonitor.SampleAsync(now, ct)
+                : Task.FromResult(CodexActivityState.Unknown);
+            Task<CodexActivityState> codex2Task = _settings.HasTwoCodexAccountsEnabled() && _clientSecondary.HasStoredCredentials()
+                ? _activityMonitorSecondary.SampleAsync(now, ct)
+                : Task.FromResult(CodexActivityState.Unknown);
+            Task<CodexActivityState> agyTask = _settings.HasAnyAntigravityEnabled()
+                ? _agyActivityMonitor.SampleAsync(now, ct)
+                : Task.FromResult(CodexActivityState.Unknown);
+
+            await Task.WhenAll(codex1Task, codex2Task, agyTask);
             if (!_exiting)
-                _compactBar.UpdateActivity(state);
+                _compactBar.UpdateActivities(new ProviderActivityStates(
+                    await codex1Task,
+                    await codex2Task,
+                    await agyTask));
         }
         catch (OperationCanceledException) when (_lifetimeCancellation.IsCancellationRequested)
         {
@@ -1629,6 +1651,7 @@ public sealed class UsageMonitorContext : ApplicationContext
         _trayIcon.Visible = false;
         _compactBar.Dispose();
         _activityMonitor.Dispose();
+        _activityMonitorSecondary.Dispose();
         _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _clientSecondary.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _agyClient.Dispose();

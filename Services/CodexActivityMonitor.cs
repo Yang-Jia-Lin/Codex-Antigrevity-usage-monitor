@@ -12,6 +12,20 @@ public enum CodexActivityState
     Interrupted
 }
 
+public readonly record struct ProviderActivityStates(
+    CodexActivityState Codex1,
+    CodexActivityState Codex2,
+    CodexActivityState Antigravity)
+{
+    public static ProviderActivityStates Unknown { get; } =
+        new(CodexActivityState.Unknown, CodexActivityState.Unknown, CodexActivityState.Unknown);
+
+    public bool AnyWorking =>
+        Codex1 == CodexActivityState.Working
+        || Codex2 == CodexActivityState.Working
+        || Antigravity == CodexActivityState.Working;
+}
+
 internal sealed record CodexActivityEvidence(
     CodexActivityState State,
     DateTimeOffset Timestamp);
