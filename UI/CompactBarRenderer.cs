@@ -350,8 +350,8 @@ internal static class CompactBarRenderer
             return false;
         return provider switch
         {
-            ProviderKind.ChatGpt => settings.HasTwoCodexAccountsEnabled() && (snapshot.CodexPrimary is { IsCached: true }),
-            ProviderKind.ChatGpt2 => settings.HasTwoCodexAccountsEnabled() && (snapshot.CodexSecondary is null or { IsCached: true }),
+            ProviderKind.ChatGpt => settings.HasTwoCodexAccountsEnabled() && (snapshot.CodexPrimary is null || !snapshot.CodexPrimary.HasAnyQuota || snapshot.CodexPrimary.IsCached),
+            ProviderKind.ChatGpt2 => settings.HasTwoCodexAccountsEnabled() && (snapshot.CodexSecondary is null || !snapshot.CodexSecondary.HasAnyQuota || snapshot.CodexSecondary.IsCached),
             ProviderKind.Gemini or ProviderKind.Claude => settings.HasTwoAntigravityAccountsEnabled() && (snapshot.Antigravity is { IsCached: true }),
             ProviderKind.Gemini2 or ProviderKind.Claude2 => settings.HasTwoAntigravityAccountsEnabled() && (snapshot.AntigravitySecondary is null or { IsCached: true }),
             _ => false
@@ -387,8 +387,8 @@ internal static class CompactBarRenderer
         ClaudeCodeUsageSnapshot? cc = snapshot?.ClaudeCode;
         MetricSettings metricSettings = settings.MetricFor(itemId);
         bool twoCodex = settings.HasTwoCodexAccountsEnabled();
-        bool codexStandby1 = twoCodex && (codex1 is { IsCached: true });
-        bool codexStandby2 = twoCodex && (codex2 is null or { IsCached: true });
+        bool codexStandby1 = twoCodex && (codex1 is null || !codex1.HasAnyQuota || codex1.IsCached);
+        bool codexStandby2 = twoCodex && (codex2 is null || !codex2.HasAnyQuota || codex2.IsCached);
         bool twoAccounts = settings.HasTwoAntigravityAccountsEnabled();
         bool standby1 = twoAccounts && (agy1 is { IsCached: true });
         bool standby2 = twoAccounts && (agy2 is null or { IsCached: true });

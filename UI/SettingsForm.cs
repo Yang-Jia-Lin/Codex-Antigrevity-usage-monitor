@@ -29,6 +29,10 @@ public sealed partial class SettingsForm : Form
     private TabPage? _buildingTab;
     private string? _activeCodexEmail;
     private string? _activeCodexPlanType;
+    private bool _codex1SignedIn;
+    private string? _secondaryCodexEmail;
+    private string? _secondaryCodexPlanType;
+    private bool _codex2SignedIn;
     private bool _checkingCodexStatus;
     private int _accountsPlatformIndex; // 0 = Codex, 1 = Antigravity
     private string? _activeAntigravityEmail;
@@ -68,9 +72,11 @@ public sealed partial class SettingsForm : Form
     private readonly TextBox _codex1Label = new() { Width = 140 };
     private readonly TextBox _codex1Email = new() { Width = 220 };
     private readonly SettingsButton _codex1SwitchBtn = new() { AutoSize = true };
+    private readonly SettingsButton _codex1LogoutBtn = new() { AutoSize = true };
     private readonly TextBox _codex2Label = new() { Width = 140 };
     private readonly TextBox _codex2Email = new() { Width = 220 };
     private readonly SettingsButton _codex2SwitchBtn = new() { AutoSize = true };
+    private readonly SettingsButton _codex2LogoutBtn = new() { AutoSize = true };
     private readonly Label _agyActiveStatusLabel = new() { AutoSize = true };
     private readonly SettingsButton _refreshAgyStatusBtn = new() { AutoSize = true };
     private readonly Label _agy1StatusBadge = new() { AutoSize = true };
@@ -150,6 +156,7 @@ public sealed partial class SettingsForm : Form
     public event Action<AppSettings>? PreviewChanged;
     public event EventHandler? DiagnosticsRequested;
     public event Action<int>? SwitchCodexAccountRequested;
+    public event Action<int>? LogoutCodexAccountRequested;
     public event EventHandler? RefreshCodexStatusRequested;
     public event Action<int>? SwitchAntigravityAccountRequested;
     public event EventHandler? RefreshAntigravityStatusRequested;
@@ -371,20 +378,44 @@ public sealed partial class SettingsForm : Form
         FlowLayoutPanel codex1Rows = CreateSection(_codexAccountsPanel, "CodexAccount1Section");
         _codex1StatusBadge.Font = new Font(Font, FontStyle.Bold);
         _codex1SwitchBtn.Padding = new Padding(14, 6, 14, 6);
-        SetLocalizationKey(_codex1SwitchBtn, "SwitchToAccountAction");
+        _codex1LogoutBtn.Padding = new Padding(12, 6, 12, 6);
+        _codex1LogoutBtn.Margin = new Padding(8, 0, 0, 0);
+        SetLocalizationKey(_codex1SwitchBtn, "ReLoginAction");
+        SetLocalizationKey(_codex1LogoutBtn, "LogoutAction");
+        var codex1ActionStrip = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        codex1ActionStrip.Controls.AddRange([_codex1SwitchBtn, _codex1LogoutBtn]);
         codex1Rows.Controls.Add(MakeRow("AccountStatusRow", _codex1StatusBadge));
         codex1Rows.Controls.Add(MakeRow("AccountLabelRow", _codex1Label));
         codex1Rows.Controls.Add(MakeRow("CodexEmailRow", _codex1Email));
-        codex1Rows.Controls.Add(MakeRow("AccountActionRow", _codex1SwitchBtn));
+        codex1Rows.Controls.Add(MakeRow("AccountActionRow", codex1ActionStrip));
 
         FlowLayoutPanel codex2Rows = CreateSection(_codexAccountsPanel, "CodexAccount2Section");
         _codex2StatusBadge.Font = new Font(Font, FontStyle.Bold);
         _codex2SwitchBtn.Padding = new Padding(14, 6, 14, 6);
-        SetLocalizationKey(_codex2SwitchBtn, "SwitchToAccountAction");
+        _codex2LogoutBtn.Padding = new Padding(12, 6, 12, 6);
+        _codex2LogoutBtn.Margin = new Padding(8, 0, 0, 0);
+        SetLocalizationKey(_codex2SwitchBtn, "LoginAccount2Action");
+        SetLocalizationKey(_codex2LogoutBtn, "LogoutAction");
+        var codex2ActionStrip = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        codex2ActionStrip.Controls.AddRange([_codex2SwitchBtn, _codex2LogoutBtn]);
         codex2Rows.Controls.Add(MakeRow("AccountStatusRow", _codex2StatusBadge));
         codex2Rows.Controls.Add(MakeRow("AccountLabelRow", _codex2Label));
         codex2Rows.Controls.Add(MakeRow("CodexEmailRow", _codex2Email));
-        codex2Rows.Controls.Add(MakeRow("AccountActionRow", _codex2SwitchBtn));
+        codex2Rows.Controls.Add(MakeRow("AccountActionRow", codex2ActionStrip));
 
         // Panel 1: Antigravity accounts
         _agyAccountsPanel = new BufferedFlowLayoutPanel
@@ -639,11 +670,13 @@ public sealed partial class SettingsForm : Form
             SyncAccountTextFieldsToDraft();
             SwitchCodexAccountRequested?.Invoke(1);
         };
+        _codex1LogoutBtn.Click += (_, _) => LogoutCodexAccountRequested?.Invoke(1);
         _codex2SwitchBtn.Click += (_, _) =>
         {
             SyncAccountTextFieldsToDraft();
             SwitchCodexAccountRequested?.Invoke(2);
         };
+        _codex2LogoutBtn.Click += (_, _) => LogoutCodexAccountRequested?.Invoke(2);
         _enableAntigravity.CheckedChanged += (_, _) => OnSourceChanged(() => _draft.EnableAntigravity = _enableAntigravity.Checked);
         _showAgyGemini.CheckedChanged += (_, _) => OnSourceChanged(() =>
         {
@@ -1081,13 +1114,20 @@ public sealed partial class SettingsForm : Form
         return match?.FriendlyLabel ?? profileDir;
     }
 
-    public void UpdateActiveCodexAccount(string? email, string? planType, bool checking = false)
+    public void UpdateCodexAccountsStatus(
+        string? email1, string? plan1, bool signedIn1,
+        string? email2, string? plan2, bool signedIn2,
+        bool checking = false)
     {
         if (IsDisposed) return;
         void Apply()
         {
-            _activeCodexEmail = string.IsNullOrWhiteSpace(email) ? null : email.Trim();
-            _activeCodexPlanType = string.IsNullOrWhiteSpace(planType) ? null : planType.Trim();
+            _activeCodexEmail = string.IsNullOrWhiteSpace(email1) ? null : email1.Trim();
+            _activeCodexPlanType = string.IsNullOrWhiteSpace(plan1) ? null : plan1.Trim();
+            _codex1SignedIn = signedIn1;
+            _secondaryCodexEmail = string.IsNullOrWhiteSpace(email2) ? null : email2.Trim();
+            _secondaryCodexPlanType = string.IsNullOrWhiteSpace(plan2) ? null : plan2.Trim();
+            _codex2SignedIn = signedIn2;
             _checkingCodexStatus = checking;
             _refreshCodexStatusBtn.Enabled = !checking;
             RefreshAccountStatusVisuals();
@@ -1120,23 +1160,30 @@ public sealed partial class SettingsForm : Form
         StyleSegment(_accountsCodexTabBtn, _accountsPlatformIndex == 0);
         StyleSegment(_accountsAgyTabBtn, _accountsPlatformIndex == 1);
 
-        // Codex active status bar
-        string planSuffix = string.IsNullOrWhiteSpace(_activeCodexPlanType)
-            ? ""
-            : $" ({char.ToUpperInvariant(_activeCodexPlanType[0])}{_activeCodexPlanType[1..]})";
+        // Codex dual-live status summary bar
         if (_checkingCodexStatus)
         {
-            _codexActiveStatusLabel.Text = L("○ 正在检测 Codex 登录状态…", "○ Checking Codex sign-in…");
+            _codexActiveStatusLabel.Text = L("○ 正在检测两个 Codex 独立后台状态…", "○ Checking Codex live daemons…");
             _codexActiveStatusLabel.ForeColor = muted;
         }
-        else if (!string.IsNullOrWhiteSpace(_activeCodexEmail))
+        else if (_codex1SignedIn && _codex2SignedIn)
         {
-            _codexActiveStatusLabel.Text = L($"● 当前活跃：{_activeCodexEmail}{planSuffix}", $"● Active: {_activeCodexEmail}{planSuffix}");
+            _codexActiveStatusLabel.Text = L("● 双号实时在线（~/.codex + ~/.codex-2）", "● Both live (~/.codex + ~/.codex-2)");
+            _codexActiveStatusLabel.ForeColor = activeGreen;
+        }
+        else if (_codex1SignedIn)
+        {
+            _codexActiveStatusLabel.Text = L("● ① 已登录实时监控 · ② 未登录", "● ① Live · ② Signed out");
+            _codexActiveStatusLabel.ForeColor = activeGreen;
+        }
+        else if (_codex2SignedIn)
+        {
+            _codexActiveStatusLabel.Text = L("● ① 未登录 · ② 已登录实时监控", "● ① Signed out · ② Live");
             _codexActiveStatusLabel.ForeColor = activeGreen;
         }
         else
         {
-            _codexActiveStatusLabel.Text = L("○ 未检测到 Codex 登录邮箱", "○ Not signed in");
+            _codexActiveStatusLabel.Text = L("○ 尚未检测到已登录的 Codex 账号", "○ No Codex account signed in");
             _codexActiveStatusLabel.ForeColor = muted;
         }
 
@@ -1184,8 +1231,40 @@ public sealed partial class SettingsForm : Form
             switchBtn.Invalidate();
         }
 
-        ApplySlot(_codex1StatusBadge, _codex1SwitchBtn, _draft.CodexAccount1.Email, _activeCodexEmail);
-        ApplySlot(_codex2StatusBadge, _codex2SwitchBtn, _draft.CodexAccount2.Email, _activeCodexEmail);
+        void ApplyCodexSlot(int slot, Label badge, SettingsButton loginBtn, SettingsButton logoutBtn, bool signedIn, string? email, string? planType)
+        {
+            string homeHint = slot == 2 ? "~/.codex-2" : "~/.codex";
+            string planPart = string.IsNullOrWhiteSpace(planType)
+                ? ""
+                : $" ({char.ToUpperInvariant(planType[0])}{planType[1..]})";
+            if (signedIn)
+            {
+                badge.Text = !string.IsNullOrWhiteSpace(email)
+                    ? L($"● 实时在线 · {email}{planPart}", $"● Live · {email}{planPart}")
+                    : L($"● 已登录实时在线（{homeHint}）", $"● Live ({homeHint})");
+                badge.ForeColor = activeGreen;
+                loginBtn.Text = L("重新登录", "Re-login");
+                loginBtn.BackColor = _currentEditorBg;
+                loginBtn.ForeColor = _currentForeground;
+                loginBtn.Accent = _currentAccent;
+                logoutBtn.Enabled = true;
+            }
+            else
+            {
+                badge.Text = L($"○ 未登录（{homeHint}）", $"○ Signed out ({homeHint})");
+                badge.ForeColor = muted;
+                loginBtn.Text = L($"登录账号 {slot}", $"Sign in #{slot}");
+                loginBtn.BackColor = _currentAccent;
+                loginBtn.ForeColor = accentText;
+                loginBtn.Accent = _currentForeground;
+                logoutBtn.Enabled = false;
+            }
+            loginBtn.Invalidate();
+            logoutBtn.Invalidate();
+        }
+
+        ApplyCodexSlot(1, _codex1StatusBadge, _codex1SwitchBtn, _codex1LogoutBtn, _codex1SignedIn, _activeCodexEmail, _activeCodexPlanType);
+        ApplyCodexSlot(2, _codex2StatusBadge, _codex2SwitchBtn, _codex2LogoutBtn, _codex2SignedIn, _secondaryCodexEmail, _secondaryCodexPlanType);
         ApplySlot(_agy1StatusBadge, _agy1SwitchBtn, _draft.AntigravityAccount1.Email, _activeAntigravityEmail);
         ApplySlot(_agy2StatusBadge, _agy2SwitchBtn, _draft.AntigravityAccount2.Email, _activeAntigravityEmail);
     }
@@ -1592,10 +1671,13 @@ public sealed partial class SettingsForm : Form
         "SourceAgyAccount2" => L("启用 Antigravity 账号 2（双号同屏）", "Enable Antigravity Account 2 (dual bar)"),
         "SourceAgy2Gemini" => L("账号 2 · 显示 Gemini（5H / WK）", "Account 2 · Show Gemini (5H / WK)"),
         "SourceAgy2Claude" => L("账号 2 · 显示 Claude（5H / WK）", "Account 2 · Show Claude (5H / WK)"),
-        "CodexStatusSection" => L("当前 Codex 登录状态", "Codex Sign-in Status"),
-        "CodexAccount1Section" => L("Codex 账号 1", "Codex Account 1"),
-        "CodexAccount2Section" => L("Codex 账号 2", "Codex Account 2"),
-        "CodexEmailRow" => L("ChatGPT 邮箱", "ChatGPT Email"),
+        "CodexStatusSection" => L("双独立后台状态", "Dual Live Codex Status"),
+        "CodexAccount1Section" => L("Codex 账号 1（默认 ~/.codex）", "Codex Account 1 (default ~/.codex)"),
+        "CodexAccount2Section" => L("Codex 账号 2（独立 ~/.codex-2）", "Codex Account 2 (isolated ~/.codex-2)"),
+        "CodexEmailRow" => L("备注邮箱（可选）", "Email label (optional)"),
+        "ReLoginAction" => L("重新登录", "Re-login"),
+        "LoginAccount2Action" => L("登录账号 2", "Sign in #2"),
+        "LogoutAction" => L("退出登录", "Sign out"),
         "AgyStatusSection" => L("当前 Antigravity 登录状态", "Antigravity Sign-in Status"),
         "AgyAccount1Section" => L("Antigravity 账号 1", "Antigravity Account 1"),
         "AgyAccount2Section" => L("Antigravity 账号 2", "Antigravity Account 2"),

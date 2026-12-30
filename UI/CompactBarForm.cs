@@ -150,7 +150,7 @@ public sealed class CompactBarForm : Form
     {
         bool zh = _settings.Language is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional;
         _refreshMenu.Text = Localization.Text("Refresh");
-        _switchCodexMenu.Text = zh ? "切换 Codex 账号" : "Switch Codex account";
+        _switchCodexMenu.Text = zh ? "Codex 账号" : "Codex accounts";
         _switchAccountMenu.Text = zh ? "切换 Antigravity 账号" : "Switch Antigravity account";
         _toggleResetTimeMenu.Text = Localization.Text("ResetTime");
         _toggleResetTimeMenu.Checked = _settings.ResetTimeDisplayMode != ResetTimeDisplayMode.None;
@@ -167,23 +167,25 @@ public sealed class CompactBarForm : Form
         _switchCodexMenu.Visible = showCodex;
         if (showCodex)
         {
-            string activeCodexEmail = (_snapshot.ActiveCodexEmail ?? _snapshot.CodexPrimary?.AccountEmail ?? "").Trim();
-            string FormatCodexAcct(int slot, CodexAccountConfig acct)
+            bool zh = _settings.Language is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional;
+            string FormatCodexAcct(int slot, CodexAccountConfig acct, string? liveEmail, bool liveOnline)
             {
                 string name = acct.DisplayName(slot);
-                return string.IsNullOrWhiteSpace(acct.Email) ? $"{slot} · {name}" : $"{slot} · {name} ({acct.Email})";
+                string email = !string.IsNullOrWhiteSpace(liveEmail) ? liveEmail! : acct.Email.Trim();
+                string action = liveOnline
+                    ? (zh ? "重新登录" : "Re-login")
+                    : (zh ? "登录" : "Sign in");
+                return string.IsNullOrWhiteSpace(email)
+                    ? $"{action} · {slot} · {name}"
+                    : $"{action} · {slot} · {name} ({email})";
             }
-            bool isCodex1Active = _snapshot.CodexPrimary is { IsCached: false }
-                || (!string.IsNullOrWhiteSpace(activeCodexEmail)
-                    && string.Equals(activeCodexEmail, _settings.CodexAccount1.Email.Trim(), StringComparison.OrdinalIgnoreCase));
-            bool isCodex2Active = _snapshot.CodexSecondary is { IsCached: false }
-                || (!string.IsNullOrWhiteSpace(activeCodexEmail)
-                    && string.Equals(activeCodexEmail, _settings.CodexAccount2.Email.Trim(), StringComparison.OrdinalIgnoreCase));
+            bool codex1Online = _snapshot.CodexPrimary is { IsCached: false, HasAnyQuota: true };
+            bool codex2Online = _snapshot.CodexSecondary is { IsCached: false, HasAnyQuota: true };
 
-            _switchCodex1Item.Text = FormatCodexAcct(1, _settings.CodexAccount1);
-            _switchCodex1Item.Checked = isCodex1Active && !isCodex2Active;
-            _switchCodex2Item.Text = FormatCodexAcct(2, _settings.CodexAccount2);
-            _switchCodex2Item.Checked = isCodex2Active;
+            _switchCodex1Item.Text = FormatCodexAcct(1, _settings.CodexAccount1, _snapshot.ActiveCodexEmail ?? _snapshot.CodexPrimary?.AccountEmail, codex1Online);
+            _switchCodex1Item.Checked = codex1Online;
+            _switchCodex2Item.Text = FormatCodexAcct(2, _settings.CodexAccount2, _snapshot.SecondaryCodexEmail ?? _snapshot.CodexSecondary?.AccountEmail, codex2Online);
+            _switchCodex2Item.Checked = codex2Online;
         }
 
         bool show = _settings.EnableAntigravity

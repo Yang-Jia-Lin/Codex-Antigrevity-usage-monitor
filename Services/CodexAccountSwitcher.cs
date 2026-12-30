@@ -27,31 +27,39 @@ internal sealed class CodexAccountSwitcher
     public async Task<CodexSwitchResult> SwitchToAccountAsync(
         CodexAccountConfig target,
         int slot,
+        string? codexHome,
         Action<string>? onStatus,
         Action<string>? onAuthUrl,
         CancellationToken cancellationToken)
     {
         string resolved = CodexAppServerClient.ResolveExecutable(_executable);
-        bool desktopRunning = IsDesktopAppRunning();
+        bool desktopRunning = slot == 1 && IsDesktopAppRunning();
         string displayName = target.DisplayName(slot);
+        string homeDesc = string.IsNullOrWhiteSpace(codexHome) ? "~/.codex" : Path.GetFileName(codexHome.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
 
-        // Step 1: Official `codex logout`
-        onStatus?.Invoke("正在退出当前 Codex CLI 登录…");
+        if (!string.IsNullOrWhiteSpace(codexHome))
+        {
+            try { Directory.CreateDirectory(codexHome); } catch { }
+        }
+
+        // Step 1: Official `codex logout` scoped to this slot's CODEX_HOME only
+        onStatus?.Invoke($"正在清理 Codex 账号 {slot}（{homeDesc}）旧登录态…");
         var (logoutExit, logoutOutput) = await RunSimpleAsync(
             resolved,
             ["logout"],
+            codexHome,
             TimeSpan.FromSeconds(15),
             cancellationToken).ConfigureAwait(false);
 
         if (cancellationToken.IsCancellationRequested)
-            return new CodexSwitchResult(false, "已取消切换账号。", desktopRunning);
+            return new CodexSwitchResult(false, "已取消登录。", desktopRunning);
 
         if (logoutExit != 0 && !logoutOutput.Contains("not logged in", StringComparison.OrdinalIgnoreCase))
-            AppLog.Warning($"codex logout exited with code {logoutExit}: {logoutOutput.Trim()}");
+            AppLog.Warning($"codex logout ({homeDesc}) exited with code {logoutExit}: {logoutOutput.Trim()}");
 
-        // Step 2: Official standard `codex login` (opens system default browser)
-        onStatus?.Invoke("正在启动浏览器登录，请在打开的页面选择目标 ChatGPT 账号…");
-        ProcessStartInfo loginPsi = CreateBaseStartInfo(resolved, ["login"]);
+        // Step 2: Official standard `codex login` (opens system default browser) scoped to CODEX_HOME
+        onStatus?.Invoke($"正在启动浏览器登录账号 {slot}（{homeDesc}），请在页面完成授权…");
+        ProcessStartInfo loginPsi = CreateBaseStartInfo(resolved, ["login"], codexHome);
 
         using var process = new Process { StartInfo = loginPsi };
         if (!process.Start())
@@ -159,12 +167,12 @@ internal sealed class CodexAccountSwitcher
             // Readers finished or closed.
         }
 
-        desktopRunning = IsDesktopAppRunning();
+        desktopRunning = slot == 1 && IsDesktopAppRunning();
         if (process.ExitCode == 0)
         {
             string msg = desktopRunning
-                ? $"已切换到 Codex「{displayName}」。检测到 Codex 桌面版正在运行，如需同步请手头任务结束后重启桌面版。"
-                : $"已成功切换到 Codex「{displayName}」，正在刷新最新额度。";
+                ? $"Codex「{displayName}」({homeDesc}) 登录成功。检测到 Codex 桌面版正在运行，如需同步主号请手头任务结束后重启桌面版。"
+                : $"Codex「{displayName}」({homeDesc}) 登录成功，正在启动独立后台实时刷新。";
             return new CodexSwitchResult(true, msg, desktopRunning, capturedAuthUrl);
         }
 
@@ -174,6 +182,28 @@ internal sealed class CodexAccountSwitcher
             rawOutput = outputBuilder.ToString();
         }
         return new CodexSwitchResult(false, ExtractErrorSummary(rawOutput, process.ExitCode), desktopRunning, capturedAuthUrl);
+    }
+
+    public async Task<CodexSwitchResult> LogoutAccountAsync(
+        CodexAccountConfig target,
+        int slot,
+        string? codexHome,
+        CancellationToken cancellationToken)
+    {
+        string resolved = CodexAppServerClient.ResolveExecutable(_executable);
+        string displayName = target.DisplayName(slot);
+        string homeDesc = string.IsNullOrWhiteSpace(codexHome) ? "~/.codex" : Path.GetFileName(codexHome.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var (exitCode, output) = await RunSimpleAsync(
+            resolved,
+            ["logout"],
+            codexHome,
+            TimeSpan.FromSeconds(15),
+            cancellationToken).ConfigureAwait(false);
+
+        if (exitCode == 0 || output.Contains("not logged in", StringComparison.OrdinalIgnoreCase))
+            return new CodexSwitchResult(true, $"已退出 Codex「{displayName}」({homeDesc}) 登录。", slot == 1 && IsDesktopAppRunning());
+
+        return new CodexSwitchResult(false, ExtractErrorSummary(output, exitCode), slot == 1 && IsDesktopAppRunning());
     }
 
     private static string ExtractErrorSummary(string rawOutput, int exitCode)
@@ -196,10 +226,11 @@ internal sealed class CodexAccountSwitcher
     private static async Task<(int ExitCode, string Output)> RunSimpleAsync(
         string resolvedExe,
         string[] args,
+        string? codexHome,
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        ProcessStartInfo psi = CreateBaseStartInfo(resolvedExe, args);
+        ProcessStartInfo psi = CreateBaseStartInfo(resolvedExe, args, codexHome);
         using var process = new Process { StartInfo = psi };
         if (!process.Start())
             return (-1, "Failed to start codex.");
@@ -223,7 +254,7 @@ internal sealed class CodexAccountSwitcher
         }
     }
 
-    private static ProcessStartInfo CreateBaseStartInfo(string executablePath, string[] args)
+    private static ProcessStartInfo CreateBaseStartInfo(string executablePath, string[] args, string? codexHome = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -239,6 +270,11 @@ internal sealed class CodexAccountSwitcher
         };
         psi.Environment["NO_COLOR"] = "1";
         psi.Environment["TERM"] = "dumb";
+        if (!string.IsNullOrWhiteSpace(codexHome))
+        {
+            try { Directory.CreateDirectory(codexHome); } catch { }
+            psi.Environment["CODEX_HOME"] = codexHome.Trim();
+        }
 
         if (executablePath.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
             || executablePath.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))

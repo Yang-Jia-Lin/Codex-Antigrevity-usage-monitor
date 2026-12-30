@@ -34,7 +34,8 @@ public sealed class UsageMonitorContext : ApplicationContext
     private CodexAccountUsageSnapshot _codexSecondarySnapshot = CodexAccountUsageSnapshot.Empty;
     private string? _activeCodexEmail;
     private string? _activeCodexPlanType;
-    private int _activeCodexSlot = 1;
+    private string? _secondaryCodexEmail;
+    private string? _secondaryCodexPlanType;
     private AntigravityUsageSnapshot _antigravitySnapshot = AntigravityUsageSnapshot.Empty;
     private AntigravityUsageSnapshot _antigravitySecondarySnapshot = AntigravityUsageSnapshot.Empty;
     private string? _activeAntigravityEmail;
@@ -42,6 +43,7 @@ public sealed class UsageMonitorContext : ApplicationContext
     private ClaudeCodeUsageSnapshot _claudeCodeSnapshot = ClaudeCodeUsageSnapshot.Empty;
     private SystemUsageSnapshot _systemSnapshot = SystemUsageSnapshot.Empty;
     private CodexAppServerClient _client;
+    private CodexAppServerClient _clientSecondary;
     private CodexAccountSwitcher _codexSwitcher;
     private readonly CodexCacheStore _codexCacheStore = new();
     private AntigravityUsageClient _agyClient;
@@ -81,6 +83,7 @@ public sealed class UsageMonitorContext : ApplicationContext
         Localization.CurrentLanguage = _settings.Language;
         _ = Task.Run(Localization.WarmCache);
         _client = new CodexAppServerClient(_settings.CodexExecutable);
+        _clientSecondary = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount2.ResolveCodexHomeDir(2));
         _codexSwitcher = new CodexAccountSwitcher(_settings.CodexExecutable);
         _agyClient = new AntigravityUsageClient(_settings.AgyExecutable);
         _agySwitcher = new AntigravityAccountSwitcher(_settings.AgyExecutable);
@@ -241,7 +244,10 @@ public sealed class UsageMonitorContext : ApplicationContext
             using var agyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(18));
             using var ccTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 
-            bool wantCodex = _settings.EnableCodex;
+            bool wantCodex = _settings.EnableCodex && _settings.CodexAccount1.Enabled;
+            bool wantCodex2 = _settings.HasTwoCodexAccountsEnabled();
+            bool pollCodex1 = wantCodex && _client.HasStoredCredentials();
+            bool pollCodex2 = wantCodex2 && _clientSecondary.HasStoredCredentials();
             bool wantAgy = _settings.HasAnyAntigravityEnabled();
             bool wantCc = _settings.EnableClaudeCode;
 
@@ -264,9 +270,12 @@ public sealed class UsageMonitorContext : ApplicationContext
             Task<string?>? agyStatusEmailTask = runAgy && (manual || string.IsNullOrWhiteSpace(_activeAntigravityEmail))
                 ? _agySwitcher.TryGetActiveEmailViaStatusAsync(agyTimeout.Token)
                 : null;
-            Task<UsageSnapshot> codexTask = wantCodex
+            Task<UsageSnapshot>? codexTask = pollCodex1
                 ? _client.GetUsageAsync(codexTimeout.Token)
-                : Task.FromResult(new UsageSnapshot(null, null, null, null, DateTimeOffset.Now));
+                : null;
+            Task<UsageSnapshot>? codex2Task = pollCodex2
+                ? _clientSecondary.GetUsageAsync(codexTimeout.Token)
+                : null;
             Task<AntigravityQueryResult>? agyTask = runAgy
                 ? _agyClient.QueryUsageAsync(agyTimeout.Token, detectEmail: detectEmail && agyStatusEmailTask is null)
                 : null;
@@ -274,18 +283,34 @@ public sealed class UsageMonitorContext : ApplicationContext
                 ? _claudeCodeClient.GetUsageAsync(ccTimeout.Token)
                 : Task.FromResult(ClaudeCodeUsageSnapshot.Empty);
 
-            var pending = new List<Task> { codexTask, ccTask };
+            var pending = new List<Task> { ccTask };
+            if (codexTask is not null) pending.Add(codexTask);
+            if (codex2Task is not null) pending.Add(codex2Task);
             if (agyTask is not null) pending.Add(agyTask);
             if (agyStatusEmailTask is not null) pending.Add(agyStatusEmailTask);
             await Task.WhenAll(pending);
 
-            UsageSnapshot codexSnapshot = await codexTask;
+            UsageSnapshot codexSnapshot = codexTask is not null
+                ? await codexTask
+                : new UsageSnapshot(null, null, null, null, DateTimeOffset.Now);
+            UsageSnapshot? codex2Snapshot = codex2Task is not null ? await codex2Task : null;
             ClaudeCodeUsageSnapshot ccSnapshot = await ccTask;
 
+            // --- Slot 1 (default ~/.codex) ---
             if (!wantCodex)
             {
+                _client.StopForIdleOrLogout();
                 _codexPrimarySnapshot = CodexAccountUsageSnapshot.Empty;
-                _codexSecondarySnapshot = CodexAccountUsageSnapshot.Empty;
+                _activeCodexEmail = null;
+                _activeCodexPlanType = null;
+            }
+            else if (!pollCodex1)
+            {
+                _client.StopForIdleOrLogout();
+                _activeCodexEmail = null;
+                _activeCodexPlanType = null;
+                _codexPrimarySnapshot = new CodexAccountUsageSnapshot(null, null, DateTimeOffset.MinValue,
+                    Error: "尚未登录（请在「设置 → 账号」登录账号 1）", AccountEmail: null, PlanType: null, IsCached: false);
             }
             else
             {
@@ -293,15 +318,11 @@ public sealed class UsageMonitorContext : ApplicationContext
                     _activeCodexEmail = codexSnapshot.ActiveCodexEmail.Trim();
                 if (!string.IsNullOrWhiteSpace(codexSnapshot.ActiveCodexPlanType))
                     _activeCodexPlanType = codexSnapshot.ActiveCodexPlanType.Trim();
-                _settingsForm?.UpdateActiveCodexAccount(_activeCodexEmail, _activeCodexPlanType);
 
-                int activeCodexSlot = ResolveActiveCodexSlot(_activeCodexEmail);
-                _activeCodexSlot = activeCodexSlot;
-                bool codexHasQuota = codexSnapshot.FiveHour is not null || codexSnapshot.Weekly is not null;
-
-                if (codexHasQuota)
+                bool hasQuota1 = codexSnapshot.FiveHour is not null || codexSnapshot.Weekly is not null;
+                if (hasQuota1)
                 {
-                    var liveCodex = new CodexAccountUsageSnapshot(
+                    var live1 = new CodexAccountUsageSnapshot(
                         codexSnapshot.FiveHour,
                         codexSnapshot.Weekly,
                         codexSnapshot.UpdatedAt,
@@ -309,35 +330,63 @@ public sealed class UsageMonitorContext : ApplicationContext
                         AccountEmail: _activeCodexEmail,
                         PlanType: _activeCodexPlanType,
                         IsCached: false);
-                    string slotKey = activeCodexSlot == 2 ? "slot2" : "slot1";
-                    _codexCacheStore.SaveSnapshot(_activeCodexEmail, slotKey, liveCodex);
-
-                    DateTimeOffset now = DateTimeOffset.Now;
-                    if (activeCodexSlot == 2)
-                    {
-                        _codexSecondarySnapshot = liveCodex;
-                        _codexPrimarySnapshot = _codexCacheStore.GetCached(_settings.CodexAccount1.Email, "slot1", now)
-                            ?? (_codexPrimarySnapshot.HasAnyQuota ? _codexPrimarySnapshot with { IsCached = true } : CodexAccountUsageSnapshot.Empty);
-                    }
-                    else
-                    {
-                        _codexPrimarySnapshot = liveCodex;
-                        _codexSecondarySnapshot = _codexCacheStore.GetCached(_settings.CodexAccount2.Email, "slot2", now)
-                            ?? (_codexSecondarySnapshot.HasAnyQuota ? _codexSecondarySnapshot with { IsCached = true } : CodexAccountUsageSnapshot.Empty);
-                    }
+                    _codexPrimarySnapshot = live1;
+                    _codexCacheStore.SaveSnapshot(_activeCodexEmail, "slot1", live1);
                 }
                 else
                 {
-                    if (activeCodexSlot == 2)
-                        _codexSecondarySnapshot = _codexSecondarySnapshot.HasAnyQuota
-                            ? _codexSecondarySnapshot with { Error = codexSnapshot.Error }
-                            : new CodexAccountUsageSnapshot(null, null, codexSnapshot.UpdatedAt, codexSnapshot.Error, _activeCodexEmail, _activeCodexPlanType, false);
-                    else
-                        _codexPrimarySnapshot = _codexPrimarySnapshot.HasAnyQuota
-                            ? _codexPrimarySnapshot with { Error = codexSnapshot.Error }
-                            : new CodexAccountUsageSnapshot(null, null, codexSnapshot.UpdatedAt, codexSnapshot.Error, _activeCodexEmail, _activeCodexPlanType, false);
+                    _codexPrimarySnapshot = _codexPrimarySnapshot.HasAnyQuota
+                        ? _codexPrimarySnapshot with { Error = codexSnapshot.Error }
+                        : new CodexAccountUsageSnapshot(null, null, codexSnapshot.UpdatedAt, codexSnapshot.Error, _activeCodexEmail, _activeCodexPlanType, false);
                 }
             }
+
+            // --- Slot 2 (independent ~/.codex-2) ---
+            if (!wantCodex2)
+            {
+                _clientSecondary.StopForIdleOrLogout();
+                _codexSecondarySnapshot = CodexAccountUsageSnapshot.Empty;
+            }
+            else if (!pollCodex2)
+            {
+                _clientSecondary.StopForIdleOrLogout();
+                _secondaryCodexEmail = null;
+                _secondaryCodexPlanType = null;
+                _codexSecondarySnapshot = new CodexAccountUsageSnapshot(null, null, DateTimeOffset.MinValue,
+                    Error: "尚未登录（请在「设置 → 账号」登录账号 2）", AccountEmail: null, PlanType: null, IsCached: false);
+            }
+            else if (codex2Snapshot is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(codex2Snapshot.ActiveCodexEmail))
+                    _secondaryCodexEmail = codex2Snapshot.ActiveCodexEmail.Trim();
+                if (!string.IsNullOrWhiteSpace(codex2Snapshot.ActiveCodexPlanType))
+                    _secondaryCodexPlanType = codex2Snapshot.ActiveCodexPlanType.Trim();
+
+                bool hasQuota2 = codex2Snapshot.FiveHour is not null || codex2Snapshot.Weekly is not null;
+                if (hasQuota2)
+                {
+                    var live2 = new CodexAccountUsageSnapshot(
+                        codex2Snapshot.FiveHour,
+                        codex2Snapshot.Weekly,
+                        codex2Snapshot.UpdatedAt,
+                        Error: null,
+                        AccountEmail: _secondaryCodexEmail,
+                        PlanType: _secondaryCodexPlanType,
+                        IsCached: false);
+                    _codexSecondarySnapshot = live2;
+                    _codexCacheStore.SaveSnapshot(_secondaryCodexEmail, "slot2", live2);
+                }
+                else
+                {
+                    _codexSecondarySnapshot = _codexSecondarySnapshot.HasAnyQuota
+                        ? _codexSecondarySnapshot with { Error = codex2Snapshot.Error }
+                        : new CodexAccountUsageSnapshot(null, null, codex2Snapshot.UpdatedAt, codex2Snapshot.Error, _secondaryCodexEmail, _secondaryCodexPlanType, false);
+                }
+            }
+
+            _settingsForm?.UpdateCodexAccountsStatus(
+                _activeCodexEmail, _activeCodexPlanType, _client.HasStoredCredentials(),
+                _secondaryCodexEmail, _secondaryCodexPlanType, _clientSecondary.HasStoredCredentials());
 
             if (!wantAgy)
             {
@@ -439,6 +488,8 @@ public sealed class UsageMonitorContext : ApplicationContext
                 CodexSecondary = _codexSecondarySnapshot,
                 ActiveCodexEmail = _activeCodexEmail,
                 ActiveCodexPlanType = _activeCodexPlanType,
+                SecondaryCodexEmail = _secondaryCodexEmail,
+                SecondaryCodexPlanType = _secondaryCodexPlanType,
                 Antigravity = _antigravitySnapshot,
                 AntigravitySecondary = _antigravitySecondarySnapshot,
                 ActiveAntigravityEmail = _activeAntigravityEmail,
@@ -461,10 +512,16 @@ public sealed class UsageMonitorContext : ApplicationContext
     private void HydrateCodexCaches()
     {
         DateTimeOffset now = DateTimeOffset.Now;
-        CodexAccountUsageSnapshot? cached1 = _codexCacheStore.GetCached(_settings.CodexAccount1.Email, "slot1", now);
-        CodexAccountUsageSnapshot? cached2 = _codexCacheStore.GetCached(_settings.CodexAccount2.Email, "slot2", now);
-        if (cached1 is not null) _codexPrimarySnapshot = cached1;
-        if (cached2 is not null) _codexSecondarySnapshot = cached2;
+        if (_client.HasStoredCredentials())
+        {
+            CodexAccountUsageSnapshot? cached1 = _codexCacheStore.GetCached(_settings.CodexAccount1.Email, "slot1", now);
+            if (cached1 is not null) _codexPrimarySnapshot = cached1;
+        }
+        if (_settings.HasTwoCodexAccountsEnabled() && _clientSecondary.HasStoredCredentials())
+        {
+            CodexAccountUsageSnapshot? cached2 = _codexCacheStore.GetCached(_settings.CodexAccount2.Email, "slot2", now);
+            if (cached2 is not null) _codexSecondarySnapshot = cached2;
+        }
     }
 
     private void HydrateAntigravityCaches()
@@ -479,33 +536,10 @@ public sealed class UsageMonitorContext : ApplicationContext
     private void RefreshProjectedStandbySnapshot()
     {
         DateTimeOffset now = DateTimeOffset.Now;
-        if (_codexPrimarySnapshot.IsCached && _codexPrimarySnapshot.HasAnyQuota)
-            _codexPrimarySnapshot = _codexPrimarySnapshot.ProjectCachedAt(now);
-        if (_codexSecondarySnapshot.IsCached && _codexSecondarySnapshot.HasAnyQuota)
-            _codexSecondarySnapshot = _codexSecondarySnapshot.ProjectCachedAt(now);
         if (_antigravitySnapshot.IsCached && _antigravitySnapshot.HasAnyQuota)
             _antigravitySnapshot = _antigravitySnapshot.ProjectCachedAt(now);
         if (_antigravitySecondarySnapshot.IsCached && _antigravitySecondarySnapshot.HasAnyQuota)
             _antigravitySecondarySnapshot = _antigravitySecondarySnapshot.ProjectCachedAt(now);
-    }
-
-    private int ResolveActiveCodexSlot(string? detectedEmail)
-    {
-        if (!string.IsNullOrWhiteSpace(detectedEmail))
-        {
-            string e = detectedEmail.Trim();
-            if (!string.IsNullOrWhiteSpace(_settings.CodexAccount2.Email)
-                && string.Equals(e, _settings.CodexAccount2.Email.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                return 2;
-            }
-            if (!string.IsNullOrWhiteSpace(_settings.CodexAccount1.Email)
-                && string.Equals(e, _settings.CodexAccount1.Email.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                return 1;
-            }
-        }
-        return _activeCodexSlot == 2 && _settings.CodexAccount2.Enabled ? 2 : 1;
     }
 
     private async Task SwitchCodexAccountAsync(int slot, SettingsForm? ownerForm = null)
@@ -514,11 +548,12 @@ public sealed class UsageMonitorContext : ApplicationContext
             return;
 
         CodexAccountConfig target = slot == 2 ? _settings.CodexAccount2 : _settings.CodexAccount1;
+        string? codexHome = target.ResolveCodexHomeDir(slot);
         _switchingCodexAccount = true;
         CodexSwitchResult? result = null;
         try
         {
-            using var dialog = new CodexSwitchDialog(_settings, target, slot);
+            using var dialog = new CodexSwitchDialog(_settings, target, slot, codexHome);
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
                 _lifetimeCancellation.Token,
                 dialog.UserCancellationToken);
@@ -527,6 +562,7 @@ public sealed class UsageMonitorContext : ApplicationContext
                 await _codexSwitcher.SwitchToAccountAsync(
                     target,
                     slot,
+                    codexHome,
                     onStatus: dialog.SetStatus,
                     onAuthUrl: dialog.SetAuthUrl,
                     linkedCts.Token), CancellationToken.None);
@@ -547,23 +583,31 @@ public sealed class UsageMonitorContext : ApplicationContext
             }
             catch (OperationCanceledException)
             {
-                result = new CodexSwitchResult(false, "已取消切换账号。", CodexAccountSwitcher.IsDesktopAppRunning());
+                result = new CodexSwitchResult(false, "已取消登录。", slot == 1 && CodexAccountSwitcher.IsDesktopAppRunning());
             }
 
             if (result.Success)
             {
-                _activeCodexSlot = slot;
-                _activeCodexEmail = string.IsNullOrWhiteSpace(target.Email) ? null : target.Email.Trim();
-                _activeCodexPlanType = null;
-                _client.ForceRestartForAccountSwitch();
+                if (slot == 2)
+                {
+                    _secondaryCodexEmail = null;
+                    _secondaryCodexPlanType = null;
+                    _clientSecondary.ForceRestartForAccountSwitch();
+                }
+                else
+                {
+                    _activeCodexEmail = null;
+                    _activeCodexPlanType = null;
+                    _client.ForceRestartForAccountSwitch();
+                }
 
-                _trayIcon.BalloonTipTitle = "Codex 账号切换成功";
+                _trayIcon.BalloonTipTitle = "Codex 登录成功";
                 _trayIcon.BalloonTipText = result.Message;
                 _trayIcon.ShowBalloonTip(8000);
             }
             else if (!dialog.UserCancellationToken.IsCancellationRequested)
             {
-                MessageBox.Show(result.Message, "Codex 切换账号", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(result.Message, $"Codex 账号 {slot} 登录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
         finally
@@ -573,6 +617,69 @@ public sealed class UsageMonitorContext : ApplicationContext
 
         if (result is { Success: true })
             await RefreshAsync(manual: true);
+    }
+
+    private async Task LogoutCodexAccountAsync(int slot, SettingsForm? ownerForm = null)
+    {
+        if (_switchingCodexAccount || _switchingAccount || _exiting)
+            return;
+
+        CodexAccountConfig target = slot == 2 ? _settings.CodexAccount2 : _settings.CodexAccount1;
+        string homeDesc = slot == 2 ? "~/.codex-2" : "~/.codex";
+        DialogResult confirm = MessageBox.Show(
+            ownerForm,
+            $"确定要退出 Codex 账号 {slot}（{target.DisplayName(slot)} · {homeDesc}）的登录吗？\n另一个 Codex 账号不受影响。",
+            "退出 Codex 登录",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question);
+        if (confirm != DialogResult.Yes)
+            return;
+
+        _switchingCodexAccount = true;
+        try
+        {
+            string? codexHome = target.ResolveCodexHomeDir(slot);
+            CodexSwitchResult result = await _codexSwitcher.LogoutAccountAsync(target, slot, codexHome, _lifetimeCancellation.Token);
+            if (slot == 2)
+            {
+                _clientSecondary.StopForIdleOrLogout();
+                _secondaryCodexEmail = null;
+                _secondaryCodexPlanType = null;
+                _codexSecondarySnapshot = new CodexAccountUsageSnapshot(null, null, DateTimeOffset.MinValue,
+                    Error: "尚未登录（请在「设置 → 账号」登录账号 2）");
+            }
+            else
+            {
+                _client.StopForIdleOrLogout();
+                _activeCodexEmail = null;
+                _activeCodexPlanType = null;
+                _codexPrimarySnapshot = new CodexAccountUsageSnapshot(null, null, DateTimeOffset.MinValue,
+                    Error: "尚未登录（请在「设置 → 账号」登录账号 1）");
+            }
+
+            ownerForm?.UpdateCodexAccountsStatus(
+                _activeCodexEmail, _activeCodexPlanType, _client.HasStoredCredentials(),
+                _secondaryCodexEmail, _secondaryCodexPlanType, _clientSecondary.HasStoredCredentials());
+
+            _snapshot = _snapshot with
+            {
+                CodexPrimary = _codexPrimarySnapshot,
+                CodexSecondary = _codexSecondarySnapshot,
+                ActiveCodexEmail = _activeCodexEmail,
+                ActiveCodexPlanType = _activeCodexPlanType,
+                SecondaryCodexEmail = _secondaryCodexEmail,
+                SecondaryCodexPlanType = _secondaryCodexPlanType
+            };
+            UpdateDisplay();
+
+            _trayIcon.BalloonTipTitle = result.Success ? "已退出 Codex 登录" : "退出登录提示";
+            _trayIcon.BalloonTipText = result.Message;
+            _trayIcon.ShowBalloonTip(5000);
+        }
+        finally
+        {
+            _switchingCodexAccount = false;
+        }
     }
 
     private int ResolveActiveAntigravitySlot(string? detectedEmail)
@@ -764,15 +871,13 @@ public sealed class UsageMonitorContext : ApplicationContext
             RefreshSystemUsage();
 
         long tick = Environment.TickCount64;
-        if ((_settings.HasTwoAntigravityAccountsEnabled() || _settings.HasTwoCodexAccountsEnabled())
+        if (_settings.HasTwoAntigravityAccountsEnabled()
             && (_lastStandbyProjectionTick == long.MinValue || tick - _lastStandbyProjectionTick >= 30_000))
         {
             _lastStandbyProjectionTick = tick;
             RefreshProjectedStandbySnapshot();
             _snapshot = _snapshot with
             {
-                CodexPrimary = _codexPrimarySnapshot,
-                CodexSecondary = _codexSecondarySnapshot,
                 Antigravity = _antigravitySnapshot,
                 AntigravitySecondary = _antigravitySecondarySnapshot
             };
@@ -1018,7 +1123,9 @@ public sealed class UsageMonitorContext : ApplicationContext
         using var form = TakePreparedSettingsForm();
         _settingsForm = form;
         form.UpdatePreviewData(_snapshot, _systemSnapshot);
-        form.UpdateActiveCodexAccount(_activeCodexEmail, _activeCodexPlanType);
+        form.UpdateCodexAccountsStatus(
+            _activeCodexEmail, _activeCodexPlanType, _client.HasStoredCredentials(),
+            _secondaryCodexEmail, _secondaryCodexPlanType, _clientSecondary.HasStoredCredentials());
         form.UpdateActiveAntigravityEmail(_activeAntigravityEmail);
         form.WindowState = FormWindowState.Normal;
         UpdateSettingsManagementState(form);
@@ -1070,7 +1177,9 @@ public sealed class UsageMonitorContext : ApplicationContext
         if (executableChanged)
         {
             _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            _clientSecondary.DisposeAsync().AsTask().GetAwaiter().GetResult();
             _client = new CodexAppServerClient(_settings.CodexExecutable);
+            _clientSecondary = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount2.ResolveCodexHomeDir(2));
             _codexSwitcher = new CodexAccountSwitcher(_settings.CodexExecutable);
         }
         if (agyExecutableChanged)
@@ -1108,17 +1217,31 @@ public sealed class UsageMonitorContext : ApplicationContext
         form.DiagnosticsRequested += (_, _) => CopyDiagnostics();
         form.RefreshCodexStatusRequested += async (_, _) =>
         {
-            form.UpdateActiveCodexAccount(_activeCodexEmail, _activeCodexPlanType, checking: true);
-            string? previous = _activeCodexEmail;
-            var (email, plan) = await _client.RefreshAccountInfoAsync(_lifetimeCancellation.Token);
-            if (!string.IsNullOrWhiteSpace(email))
-            {
-                _activeCodexEmail = email.Trim();
-                _activeCodexPlanType = plan;
-            }
-            form.UpdateActiveCodexAccount(_activeCodexEmail, _activeCodexPlanType, checking: false);
-            if (!string.Equals(previous, _activeCodexEmail, StringComparison.OrdinalIgnoreCase))
-                await RefreshAsync(manual: true);
+            form.UpdateCodexAccountsStatus(
+                _activeCodexEmail, _activeCodexPlanType, _client.HasStoredCredentials(),
+                _secondaryCodexEmail, _secondaryCodexPlanType, _clientSecondary.HasStoredCredentials(),
+                checking: true);
+
+            Task<(string? Email, string? PlanType)> t1 = _client.HasStoredCredentials()
+                ? _client.RefreshAccountInfoAsync(_lifetimeCancellation.Token)
+                : Task.FromResult<(string?, string?)>((null, null));
+            Task<(string? Email, string? PlanType)> t2 = _clientSecondary.HasStoredCredentials()
+                ? _clientSecondary.RefreshAccountInfoAsync(_lifetimeCancellation.Token)
+                : Task.FromResult<(string?, string?)>((null, null));
+            await Task.WhenAll(t1, t2);
+
+            var r1 = await t1;
+            var r2 = await t2;
+            _activeCodexEmail = string.IsNullOrWhiteSpace(r1.Email) ? (_client.HasStoredCredentials() ? _activeCodexEmail : null) : r1.Email.Trim();
+            _activeCodexPlanType = string.IsNullOrWhiteSpace(r1.PlanType) ? (_client.HasStoredCredentials() ? _activeCodexPlanType : null) : r1.PlanType.Trim();
+            _secondaryCodexEmail = string.IsNullOrWhiteSpace(r2.Email) ? (_clientSecondary.HasStoredCredentials() ? _secondaryCodexEmail : null) : r2.Email.Trim();
+            _secondaryCodexPlanType = string.IsNullOrWhiteSpace(r2.PlanType) ? (_clientSecondary.HasStoredCredentials() ? _secondaryCodexPlanType : null) : r2.PlanType.Trim();
+
+            form.UpdateCodexAccountsStatus(
+                _activeCodexEmail, _activeCodexPlanType, _client.HasStoredCredentials(),
+                _secondaryCodexEmail, _secondaryCodexPlanType, _clientSecondary.HasStoredCredentials(),
+                checking: false);
+            await RefreshAsync(manual: true);
         };
         form.SwitchCodexAccountRequested += slot =>
         {
@@ -1129,11 +1252,17 @@ public sealed class UsageMonitorContext : ApplicationContext
             {
                 _settings.CodexExecutable = newCodexExe;
                 _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                _clientSecondary.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 _client = new CodexAppServerClient(_settings.CodexExecutable);
+                _clientSecondary = new CodexAppServerClient(_settings.CodexExecutable, _settings.CodexAccount2.ResolveCodexHomeDir(2));
                 _codexSwitcher = new CodexAccountSwitcher(_settings.CodexExecutable);
             }
             try { SettingsStore.Save(_settings); } catch { }
             _ = SwitchCodexAccountAsync(slot, ownerForm: form);
+        };
+        form.LogoutCodexAccountRequested += slot =>
+        {
+            _ = LogoutCodexAccountAsync(slot, ownerForm: form);
         };
         form.RefreshAntigravityStatusRequested += async (_, _) =>
         {
@@ -1501,6 +1630,7 @@ public sealed class UsageMonitorContext : ApplicationContext
         _compactBar.Dispose();
         _activityMonitor.Dispose();
         _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _clientSecondary.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _agyClient.Dispose();
         _claudeCodeClient.Dispose();
         _updateService.Dispose();

@@ -304,12 +304,14 @@ internal sealed class ProviderHoverPopup : Form
         {
             bool dual = settings.HasTwoCodexAccountsEnabled();
             string title = dual ? $"ChatGPT · {acct.DisplayName(slot)}" : "ChatGPT";
+            string? fallbackEmail = slot == 1 ? snapshot.ActiveCodexEmail : snapshot.SecondaryCodexEmail;
+            string? fallbackPlan = slot == 1 ? snapshot.ActiveCodexPlanType : snapshot.SecondaryCodexPlanType;
             string? email = !string.IsNullOrWhiteSpace(rawSnap?.AccountEmail)
                 ? rawSnap!.AccountEmail
-                : !string.IsNullOrWhiteSpace(acct.Email) ? acct.Email.Trim() : (slot == 1 ? snapshot.ActiveCodexEmail : null);
-            string? plan = !string.IsNullOrWhiteSpace(rawSnap?.PlanType)
-                ? rawSnap!.PlanType
-                : (slot == 1 ? snapshot.ActiveCodexPlanType : null);
+                : !string.IsNullOrWhiteSpace(fallbackEmail)
+                    ? fallbackEmail
+                    : (!string.IsNullOrWhiteSpace(acct.Email) ? acct.Email.Trim() : null);
+            string? plan = !string.IsNullOrWhiteSpace(rawSnap?.PlanType) ? rawSnap!.PlanType : fallbackPlan;
             string? planDisplay = string.IsNullOrWhiteSpace(plan)
                 ? null
                 : char.ToUpperInvariant(plan[0]) + plan[1..];
@@ -318,13 +320,14 @@ internal sealed class ProviderHoverPopup : Form
                 ({ Length: > 0 } e, { Length: > 0 } p) => $"{e} · {p}",
                 ({ Length: > 0 } e, _) => e,
                 (_, { Length: > 0 } p) => p,
-                _ => null
+                _ => dual ? (slot == 2 ? "~/.codex-2" : "~/.codex") : null
             };
 
             QuotaWindow? w5h = rawSnap is not null ? rawSnap.FiveHour : fallback5h;
             QuotaWindow? wWk = rawSnap is not null ? rawSnap.Weekly : fallbackWk;
-            bool isCached = rawSnap is null ? (slot == 2) : rawSnap.IsCached;
+            bool isCached = rawSnap is { IsCached: true };
             bool hasQuota = rawSnap?.HasAnyQuota == true || (slot == 1 && (w5h is not null || wWk is not null));
+            bool notSignedIn = !hasQuota && !string.IsNullOrWhiteSpace(rawSnap?.Error) && rawSnap!.Error!.Contains("尚未登录", StringComparison.Ordinal);
 
             string badgeText;
             Color badgeDot;
@@ -345,7 +348,7 @@ internal sealed class ProviderHoverPopup : Form
                 badgeText = zh ? "实时" : "Live";
                 badgeDot = Color.FromArgb(74, 222, 128);
             }
-            else if (hasQuota)
+            else if (isCached && hasQuota)
             {
                 string age = FormatAge(rawSnap?.UpdatedAt ?? snapshot.UpdatedAt, now, zh);
                 badgeText = zh ? $"缓存 · {age}" : $"Cached · {age}";
@@ -353,15 +356,18 @@ internal sealed class ProviderHoverPopup : Form
             }
             else
             {
-                badgeText = zh ? "待切换获取" : "Switch to fetch";
+                badgeText = zh ? "未登录" : "Signed out";
                 badgeDot = Color.FromArgb(148, 163, 184);
             }
 
             string FormatCodexReset(QuotaWindow? rawWindow)
             {
-                if (rawWindow is null) return isCached && !hasQuota
-                    ? (zh ? "切换至此号后自动同步" : "Switch to sync")
-                    : Localization.Text(settings.Language, "Unavailable");
+                if (rawWindow is null)
+                {
+                    if (notSignedIn)
+                        return zh ? $"请在「设置 → 账号」登录账号 {slot}" : $"Sign in Account {slot} in Settings";
+                    return Localization.Text(settings.Language, "Unavailable");
+                }
                 if (isCached && (rawWindow.IsProjectedReset || rawWindow.IsResetPassed(now)))
                     return zh ? "✓ 已回血 (100%)" : "✓ Reset (100%)";
                 return FormatDetailedReset(rawWindow, settings.Language);

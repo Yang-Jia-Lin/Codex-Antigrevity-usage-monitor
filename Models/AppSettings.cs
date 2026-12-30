@@ -84,7 +84,22 @@ public sealed class CodexAccountConfig
 {
     public string Label { get; set; } = "";
     public string Email { get; set; } = "";
+    public string CodexHomeDir { get; set; } = "";
     public bool Enabled { get; set; } = true;
+
+    public static string DefaultSecondaryCodexHome() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex-2");
+
+    /// <summary>
+    /// Returns null for slot 1 (system default ~/.codex) unless explicitly overridden;
+    /// for slot 2 returns the configured directory or ~/.codex-2.
+    /// </summary>
+    public string? ResolveCodexHomeDir(int slotNumber)
+    {
+        if (!string.IsNullOrWhiteSpace(CodexHomeDir))
+            return CodexHomeDir.Trim();
+        return slotNumber == 2 ? DefaultSecondaryCodexHome() : null;
+    }
 
     public string DisplayName(int slotNumber)
     {
@@ -101,6 +116,7 @@ public sealed class CodexAccountConfig
     {
         Label = Label,
         Email = Email,
+        CodexHomeDir = CodexHomeDir,
         Enabled = Enabled
     };
 }

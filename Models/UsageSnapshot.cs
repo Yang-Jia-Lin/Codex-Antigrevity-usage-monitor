@@ -95,7 +95,9 @@ public sealed record UsageSnapshot(
     CodexAccountUsageSnapshot? CodexPrimary = null,
     CodexAccountUsageSnapshot? CodexSecondary = null,
     string? ActiveCodexEmail = null,
-    string? ActiveCodexPlanType = null)
+    string? ActiveCodexPlanType = null,
+    string? SecondaryCodexEmail = null,
+    string? SecondaryCodexPlanType = null)
 {
     public static UsageSnapshot Waiting { get; } =
         new(null, null, null, null, DateTimeOffset.MinValue, "正在加载用量…",

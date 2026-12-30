@@ -16,6 +16,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
 {
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
     private readonly string _executable;
+    private readonly string? _codexHome;
+    private readonly string _homeLabel;
     private readonly SemaphoreSlim _startLock = new(1, 1);
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonElement>> _pending = new();
@@ -33,10 +35,33 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     private string? _lastError;
     private bool _disposing;
 
-    public CodexAppServerClient(string executable)
+    public CodexAppServerClient(string executable, string? codexHome = null)
     {
         _executable = string.IsNullOrWhiteSpace(executable) ? "codex" : executable.Trim();
+        _codexHome = string.IsNullOrWhiteSpace(codexHome) ? null : codexHome.Trim();
+        _homeLabel = _codexHome is null ? "default" : Path.GetFileName(_codexHome.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
     }
+
+    public string EffectiveCodexHome => _codexHome ?? DefaultCodexHome();
+
+    public bool HasStoredCredentials()
+    {
+        try
+        {
+            return File.Exists(Path.Combine(EffectiveCodexHome, "auth.json"));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public void StopForIdleOrLogout() =>
+        RestartForAuthReload($"Stopping Codex app-server ({_homeLabel}) because account is disabled or signed out.");
+
+    private static string DefaultCodexHome() =>
+        Environment.GetEnvironmentVariable("CODEX_HOME")
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
 
     public AppServerDiagnosticInfo GetDiagnosticInfo()
     {
@@ -174,7 +199,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
 
             await WaitForRestartBackoffAsync(cancellationToken);
             _lastError = null;
-            ProcessStartInfo startInfo = CreateStartInfo(_executable);
+            ProcessStartInfo startInfo = CreateStartInfo(_executable, _codexHome);
 
             process = new Process { StartInfo = startInfo };
             if (!process.Start())
@@ -216,7 +241,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
                 _cachedPlanType = null;
             }
             await TryReadAccountInfoInternalAsync(cancellationToken);
-            AppLog.Info("Codex app-server initialized.");
+            AppLog.Info($"Codex app-server initialized ({_homeLabel}).");
         }
         catch (Exception exception)
         {
@@ -632,15 +657,11 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         }
     }
 
-    private static DateTime GetAuthFileWriteTimeUtc()
+    private DateTime GetAuthFileWriteTimeUtc()
     {
         try
         {
-            string codexHome = Environment.GetEnvironmentVariable("CODEX_HOME")
-                ?? Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    ".codex");
-            string authPath = Path.Combine(codexHome, "auth.json");
+            string authPath = Path.Combine(EffectiveCodexHome, "auth.json");
             return File.Exists(authPath) ? File.GetLastWriteTimeUtc(authPath) : DateTime.MinValue;
         }
         catch
@@ -673,7 +694,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             FailPending(new ObjectDisposedException(nameof(CodexAppServerClient)));
     }
 
-    internal static ProcessStartInfo CreateStartInfo(string configuredExecutable)
+    internal static ProcessStartInfo CreateStartInfo(string configuredExecutable, string? codexHome = null)
     {
         string executable = ResolveExecutable(configuredExecutable);
         bool isCommandScript = executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
@@ -697,6 +718,11 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden
         };
+        if (!string.IsNullOrWhiteSpace(codexHome))
+        {
+            try { Directory.CreateDirectory(codexHome); } catch { }
+            startInfo.Environment["CODEX_HOME"] = codexHome.Trim();
+        }
         return startInfo;
     }
 

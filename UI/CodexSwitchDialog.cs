@@ -18,13 +18,14 @@ internal sealed class CodexSwitchDialog : Form
 
     public CancellationToken UserCancellationToken => _userCancelCts.Token;
 
-    public CodexSwitchDialog(AppSettings settings, CodexAccountConfig target, int slot)
+    public CodexSwitchDialog(AppSettings settings, CodexAccountConfig target, int slot, string? codexHome = null)
     {
         _zh = settings.Language is AppLanguage.ChineseSimplified or AppLanguage.ChineseTraditional;
         string displayName = target.DisplayName(slot);
-        string targetEmail = string.IsNullOrWhiteSpace(target.Email)
-            ? (_zh ? "在浏览器中选择目标 ChatGPT 账号" : "Choose your ChatGPT account in browser")
-            : target.Email.Trim();
+        string homeDesc = string.IsNullOrWhiteSpace(codexHome) ? "~/.codex" : Path.GetFileName(codexHome.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        string targetHint = slot == 2
+            ? (_zh ? $"独立目录 {homeDesc} · 不影响账号 1" : $"Isolated {homeDesc} · keeps Account 1 intact")
+            : (_zh ? $"默认目录 {homeDesc} · 同步主号/桌面端" : $"Default {homeDesc} · syncs with CLI/Desktop");
 
         AppSettings resolved = AppearanceTheme.Resolve(settings);
         var colors = CompactBarPaletteCatalog.Get(resolved.CodexPalette, resolved.ThemeVariant);
@@ -38,7 +39,7 @@ internal sealed class CodexSwitchDialog : Form
         _windowIcon = TrayIconFactory.LoadAppIcon(32);
         Icon = _windowIcon;
         Font = new Font(_zh ? "Microsoft YaHei UI" : "Segoe UI", 9.5f);
-        Text = _zh ? $"切换 Codex 账号 · {displayName}" : $"Switch Codex Account · {displayName}";
+        Text = _zh ? $"登录 Codex 账号 {slot} · {displayName}（{homeDesc}）" : $"Sign in Codex Account {slot} · {displayName} ({homeDesc})";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -64,7 +65,7 @@ internal sealed class CodexSwitchDialog : Form
 
         var titleLabel = new Label
         {
-            Text = _zh ? $"切换到 Codex「{displayName}」" : $"Switch to Codex {displayName}",
+            Text = _zh ? $"登录 Codex 账号 {slot}「{displayName}」" : $"Sign in Codex Account {slot} ({displayName})",
             Font = new Font(Font.FontFamily, 11.5f, FontStyle.Bold),
             ForeColor = fg,
             BackColor = surface,
@@ -73,7 +74,7 @@ internal sealed class CodexSwitchDialog : Form
         };
         var subtitleLabel = new Label
         {
-            Text = $"{targetEmail}  ·  " + (_zh ? "授权完成将自动关闭此窗口" : "Closes automatically after login"),
+            Text = $"{targetHint}  ·  " + (_zh ? "授权完成自动关闭" : "Closes automatically after login"),
             Font = new Font(Font.FontFamily, 8.75f),
             ForeColor = mutedFg,
             BackColor = surface,
