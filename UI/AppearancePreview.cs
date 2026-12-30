@@ -7,6 +7,7 @@ internal sealed class AppearancePreview : Panel
 {
     private readonly PreviewCanvas _canvas;
     private readonly PreviewHorizontalScrollBar _horizontalScroll;
+    private readonly System.Windows.Forms.Timer _rebuildTimer = new() { Interval = 45 };
     private int _horizontalOffset;
     internal AppSettings Settings { get; }
     internal UsageSnapshot Snapshot { get; set; } = UsageSnapshot.Waiting;
@@ -23,24 +24,51 @@ internal sealed class AppearancePreview : Panel
         Controls.Add(_canvas);
         Controls.Add(_horizontalScroll);
         _horizontalScroll.BringToFront();
+        _rebuildTimer.Tick += (_, _) =>
+        {
+            _rebuildTimer.Stop();
+            RefreshPreviewImmediate();
+        };
     }
 
-    internal void RefreshPreview()
+    internal void RefreshPreview(bool immediate = false)
+    {
+        if (immediate)
+        {
+            _rebuildTimer.Stop();
+            RefreshPreviewImmediate();
+            return;
+        }
+        _rebuildTimer.Stop();
+        _rebuildTimer.Start();
+    }
+
+    private void RefreshPreviewImmediate()
     {
         float dpi = DeviceDpi / 96f;
         Size size = CompactBarRenderer.CalculateSize(Settings, dpi, (int)(48 * dpi));
         Size bar = CompactBarForm.ScaleSize(size, Settings.CompactBarScalePercent);
         int pad = (int)Math.Round(24 * dpi);
-        _canvas.Size = new Size(Math.Max(ClientSize.Width - 4, bar.Width + pad * 2), bar.Height + pad * 2);
+        _canvas.Size = new Size(Math.Max(ClientSize.Width - 2, bar.Width + pad * 2), bar.Height + pad * 2);
         int maximum = Math.Max(0, _canvas.Width - ClientSize.Width);
         _horizontalOffset = Math.Clamp(_horizontalOffset, 0, maximum);
         _canvas.Location = new Point(-_horizontalOffset, 0);
         _horizontalScroll.Visible = maximum > 0;
         _horizontalScroll.Bounds = new Rectangle(0, _canvas.Height, ClientSize.Width, 12);
         _horizontalScroll.SetRange(_horizontalOffset, maximum, ClientSize.Width);
-        Height = Math.Clamp(_canvas.Height + (_horizontalScroll.Visible ? 16 : 4), (int)(86 * dpi), (int)(220 * dpi));
+        Height = Math.Clamp(_canvas.Height + (_horizontalScroll.Visible ? 16 : 2), (int)(86 * dpi), (int)(220 * dpi));
         _canvas.RebuildCache();
         _canvas.Invalidate();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _rebuildTimer.Stop();
+            _rebuildTimer.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     private void SetHorizontalOffset(int value)
@@ -144,8 +172,10 @@ internal sealed class AppearancePreview : Panel
                 e.Graphics.DrawImage(_cachedBarBitmap, new Rectangle(xPos, yPos, _cachedScaledSize.Width, _cachedScaledSize.Height));
             }
 
-            using var borderPen = new Pen(Color.FromArgb(40, ForeColor), 1);
-            e.Graphics.DrawRectangle(borderPen, 0, 0, Math.Max(1, Width - 1), Math.Max(1, Height - 1));
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath borderPath = SettingsPaint.Rounded(new Rectangle(0, 0, Math.Max(1, Width - 1), Math.Max(1, Height - 1)), 8))
+            using (var borderPen = new Pen(Color.FromArgb(32, ForeColor), 1))
+                e.Graphics.DrawPath(borderPen, borderPath);
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)

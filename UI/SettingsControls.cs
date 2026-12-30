@@ -34,6 +34,24 @@ internal static class SettingsPaint
         int x = r.Left + r.Width / 2, y = r.Top + r.Height / 2, sign = up ? -1 : 1;
         g.DrawLines(pen, new Point[] { new Point(x - 4, y - 2 * sign), new Point(x, y + 2 * sign), new Point(x + 4, y - 2 * sign) });
     }
+    public static void ChevronRight(Graphics g, Rectangle r, Color color)
+    {
+        using var pen = new Pen(color, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        int x = r.Left + r.Width / 2, y = r.Top + r.Height / 2;
+        g.DrawLines(pen, new Point[] { new Point(x - 2, y - 4), new Point(x + 2, y), new Point(x - 2, y + 4) });
+    }
+    public static void DrawBadgePill(Graphics g, Rectangle bounds, string text, Font font, Color bg, Color fg)
+    {
+        if (bounds.Width <= 2 || bounds.Height <= 2 || string.IsNullOrEmpty(text)) return;
+        SmoothingMode prev = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (GraphicsPath path = Rounded(bounds, Math.Max(4, bounds.Height / 2)))
+        using (var brush = new SolidBrush(bg))
+            g.FillPath(brush, path);
+        g.SmoothingMode = prev;
+        TextRenderer.DrawText(g, text, font, bounds, fg,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+    }
 }
 
 internal sealed class SettingsButton : Button
@@ -41,12 +59,14 @@ internal sealed class SettingsButton : Button
     public event PaintEventHandler? OverlayPaint;
     private bool _hover, _pressed;
     internal Color Accent { get; set; }
+    internal bool IsPrimary { get; set; }
     public SettingsButton()
     {
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
         Padding = new Padding(12, 6, 12, 6);
         MinimumSize = new Size(64, 34);
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
         Cursor = Cursors.Hand;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
     }
@@ -57,10 +77,15 @@ internal sealed class SettingsButton : Button
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.Clear(Parent?.BackColor ?? BackColor);
-        Color bg = SettingsPaint.Blend(BackColor, ForeColor, _pressed ? .2f : _hover ? .12f : 0);
-        SettingsPaint.Surface(e.Graphics, ClientRectangle, bg, Focused ? Accent : null);
+        Color bg = SettingsPaint.Blend(BackColor, ForeColor, _pressed ? .20f : _hover ? .11f : 0);
+        Color border = Focused
+            ? Accent
+            : IsPrimary
+                ? Color.FromArgb(40, ForeColor)
+                : SettingsPaint.Blend(BackColor, ForeColor, _hover ? .18f : .11f);
+        SettingsPaint.Surface(e.Graphics, ClientRectangle, bg, border);
         TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle,
-            Enabled ? ForeColor : SettingsPaint.Blend(BackColor, ForeColor, .4f),
+            Enabled ? ForeColor : SettingsPaint.Blend(BackColor, ForeColor, .42f),
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         // Mode cards paint their miniature above this base surface.
         OverlayPaint?.Invoke(this, e);
@@ -96,30 +121,318 @@ internal sealed class SettingsToggle : CheckBox
 
 internal sealed class SettingsSection : GroupBox
 {
+    private Font? _cachedSourceFont;
+    private Font? _cachedHeadingFont;
+    private Font? _cachedBadgeFont;
+    private bool _headerHover;
+    private bool _collapsed;
+
+    internal Color BorderColor { get; set; } = Color.Empty;
+    internal Color AccentStripeColor { get; set; } = Color.Empty;
+    internal string? BadgeText { get; set; }
+    internal Color BadgeBackColor { get; set; } = Color.Empty;
+    internal Color BadgeForeColor { get; set; } = Color.White;
+    internal bool Collapsible { get; set; }
+    internal bool Collapsed
+    {
+        get => _collapsed;
+        set
+        {
+            if (_collapsed == value) return;
+            _collapsed = value;
+            ApplyCollapsedState();
+            CollapsedChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+    internal event EventHandler? CollapsedChanged;
+
     public SettingsSection()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        Margin = new Padding(0, 0, 0, 18);
-        Padding = new Padding(18, 14, 18, 16);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Margin = new Padding(0, 0, 0, 14);
+        Padding = new Padding(20, 20, 20, 14);
     }
+
+    internal int HeaderHitHeight => Math.Max(38, Font.Height + 20);
+
+    private void EnsureCachedFonts()
+    {
+        if (ReferenceEquals(_cachedSourceFont, Font) && _cachedHeadingFont is not null && _cachedBadgeFont is not null)
+            return;
+        _cachedHeadingFont?.Dispose();
+        _cachedBadgeFont?.Dispose();
+        _cachedSourceFont = Font;
+        _cachedHeadingFont = new Font(Font, FontStyle.Bold);
+        _cachedBadgeFont = new Font(Font.FontFamily, Math.Max(7f, Font.Size - 1.5f), FontStyle.Bold);
+    }
+
+    internal void ApplyCollapsedState()
+    {
+        if (Controls.Count > 0)
+            Controls[0].Visible = !_collapsed;
+        if (_collapsed)
+        {
+            Padding = new Padding(20, 6, 20, 6);
+            Height = HeaderHitHeight;
+        }
+        else
+        {
+            Padding = new Padding(20, 20, 20, 14);
+        }
+        Invalidate();
+    }
+
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        if (_collapsed)
+        {
+            int w = proposedSize.Width > 0 ? proposedSize.Width : Math.Max(MinimumSize.Width, Width);
+            return new Size(w, HeaderHitHeight);
+        }
+        return base.GetPreferredSize(proposedSize);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (!Collapsible) return;
+        bool over = e.Y <= HeaderHitHeight;
+        if (over != _headerHover)
+        {
+            _headerHover = over;
+            Cursor = over ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_headerHover)
+        {
+            _headerHover = false;
+            Cursor = Cursors.Default;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        base.OnMouseClick(e);
+        if (Collapsible && e.Button == MouseButtons.Left && e.Y <= HeaderHitHeight)
+            Collapsed = !Collapsed;
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
+        EnsureCachedFonts();
         e.Graphics.Clear(Parent?.BackColor ?? BackColor);
-        SettingsPaint.Surface(e.Graphics, ClientRectangle, BackColor);
-        using var heading = new Font(Font, FontStyle.Bold);
-        int headerH = Math.Max(26, heading.Height + 6);
-        TextRenderer.DrawText(e.Graphics, Text, heading, new Rectangle(18, 8, Width - 36, headerH), ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        Color border = BorderColor.IsEmpty
+            ? SettingsPaint.Blend(BackColor, ForeColor, Collapsible && _headerHover ? .16f : .095f)
+            : BorderColor;
+        SettingsPaint.Surface(e.Graphics, ClientRectangle, BackColor, border);
+
+        if (!AccentStripeColor.IsEmpty && Height > 12)
+        {
+            var stripe = new Rectangle(1, 8, 3, Math.Max(6, Height - 16));
+            SmoothingMode prev = e.Graphics.SmoothingMode;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath sp = SettingsPaint.Rounded(stripe, 2))
+            using (var sb = new SolidBrush(AccentStripeColor))
+                e.Graphics.FillPath(sb, sp);
+            e.Graphics.SmoothingMode = prev;
+        }
+
+        int headerH = HeaderHitHeight;
+        int x = 20;
+        if (Collapsible)
+        {
+            var chevRect = new Rectangle(x - 4, (headerH - 18) / 2, 18, 18);
+            if (_collapsed)
+                SettingsPaint.ChevronRight(e.Graphics, chevRect, SettingsPaint.Blend(BackColor, ForeColor, .72f));
+            else
+                SettingsPaint.Chevron(e.Graphics, chevRect, SettingsPaint.Blend(BackColor, ForeColor, .72f));
+            x += 20;
+        }
+
+        if (!string.IsNullOrEmpty(BadgeText) && !BadgeBackColor.IsEmpty)
+        {
+            Size badgeTextSz = TextRenderer.MeasureText(BadgeText, _cachedBadgeFont!, Size.Empty, TextFormatFlags.NoPadding);
+            int pillH = Math.Max(18, badgeTextSz.Height + 4);
+            int pillW = Math.Max(pillH, badgeTextSz.Width + 10);
+            var pillRect = new Rectangle(x, (headerH - pillH) / 2, pillW, pillH);
+            SettingsPaint.DrawBadgePill(e.Graphics, pillRect, BadgeText, _cachedBadgeFont!, BadgeBackColor, BadgeForeColor);
+            x = pillRect.Right + 9;
+        }
+
+        TextRenderer.DrawText(
+            e.Graphics,
+            Text,
+            _cachedHeadingFont!,
+            new Rectangle(x, 0, Math.Max(1, Width - x - 18), headerH),
+            ForeColor,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _cachedHeadingFont?.Dispose();
+            _cachedHeadingFont = null;
+            _cachedBadgeFont?.Dispose();
+            _cachedBadgeFont = null;
+            _cachedSourceFont = null;
+        }
+        base.Dispose(disposing);
     }
 }
 
 internal sealed class SettingsRow : Panel
 {
+    private bool _showBottomDivider = true;
+    internal bool ShowBottomDivider
+    {
+        get => _showBottomDivider;
+        set
+        {
+            if (_showBottomDivider == value) return;
+            _showBottomDivider = value;
+            Invalidate();
+        }
+    }
+
     public SettingsRow() { DoubleBuffered = true; Height = 54; Margin = Padding.Empty; }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using var pen = new Pen(SettingsPaint.Blend(BackColor, ForeColor, .10f));
+        if (!_showBottomDivider) return;
+        using var pen = new Pen(SettingsPaint.Blend(BackColor, ForeColor, .075f));
         e.Graphics.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+    }
+
+    internal static void UpdateSectionRowDividers(Control container)
+    {
+        var visibleRows = new List<SettingsRow>();
+        foreach (Control child in container.Controls)
+        {
+            if (child is SettingsRow row && row.Visible)
+                visibleRows.Add(row);
+        }
+        for (int i = 0; i < visibleRows.Count; i++)
+            visibleRows[i].ShowBottomDivider = i < visibleRows.Count - 1;
+    }
+}
+
+internal sealed class SettingsTextBox : Control
+{
+    private readonly TextBox _inner;
+    private bool _focused;
+    private bool _hover;
+    internal Color Accent { get; set; } = Color.FromArgb(56, 189, 248);
+    internal Color EditorBackColor { get; set; } = Color.FromArgb(40, 44, 52);
+
+    public new event EventHandler? TextChanged
+    {
+        add => _inner.TextChanged += value;
+        remove => _inner.TextChanged -= value;
+    }
+
+    [System.Diagnostics.CodeAnalysis.AllowNull]
+    public override string Text
+    {
+        get => _inner.Text;
+        set => _inner.Text = value ?? "";
+    }
+
+    public bool ReadOnly
+    {
+        get => _inner.ReadOnly;
+        set => _inner.ReadOnly = value;
+    }
+
+    public string PlaceholderText
+    {
+        get => _inner.PlaceholderText;
+        set => _inner.PlaceholderText = value;
+    }
+
+    public SettingsTextBox()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Height = 36;
+        Width = 220;
+        Cursor = Cursors.IBeam;
+        _inner = new TextBox
+        {
+            BorderStyle = BorderStyle.None,
+            Margin = Padding.Empty
+        };
+        _inner.GotFocus += (_, _) => { _focused = true; Invalidate(); };
+        _inner.LostFocus += (_, _) => { _focused = false; Invalidate(); };
+        _inner.MouseEnter += (_, _) => { _hover = true; Invalidate(); };
+        _inner.MouseLeave += (_, _) => { _hover = false; Invalidate(); };
+        Controls.Add(_inner);
+        ArrangeInner();
+    }
+
+    private void ArrangeInner()
+    {
+        if (_inner is null) return;
+        int padX = 11;
+        int innerH = Math.Max(14, _inner.PreferredHeight);
+        _inner.Bounds = new Rectangle(padX, (Height - innerH) / 2, Math.Max(1, Width - padX * 2), innerH);
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        ArrangeInner();
+    }
+
+    protected override void OnFontChanged(EventArgs e)
+    {
+        base.OnFontChanged(e);
+        _inner.Font = Font;
+        ArrangeInner();
+    }
+
+    protected override void OnForeColorChanged(EventArgs e)
+    {
+        base.OnForeColorChanged(e);
+        _inner.ForeColor = ForeColor;
+    }
+
+    protected override void OnBackColorChanged(EventArgs e)
+    {
+        base.OnBackColorChanged(e);
+        _inner.BackColor = EditorBackColor;
+    }
+
+    internal void ApplyEditorColors(Color editorBg, Color fg, Color accent)
+    {
+        EditorBackColor = editorBg;
+        Accent = accent;
+        ForeColor = fg;
+        _inner.BackColor = editorBg;
+        _inner.ForeColor = fg;
+        Invalidate();
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { _inner.Focus(); base.OnMouseDown(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.Clear(Parent?.BackColor ?? EditorBackColor);
+        Color border = _focused
+            ? Accent
+            : SettingsPaint.Blend(EditorBackColor, ForeColor, _hover ? .22f : .13f);
+        SettingsPaint.Surface(e.Graphics, ClientRectangle, EditorBackColor, border);
     }
 }
 
@@ -145,7 +458,7 @@ internal sealed class SettingsScrollHost : Control
 
     public SettingsScrollHost()
     {
-        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         _scrollBar = new SettingsScrollBar(SetOffset) { Width = 13 };
         Controls.Add(_scrollBar);
     }

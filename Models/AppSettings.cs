@@ -414,8 +414,8 @@ public sealed class AppSettings
     public ThemeVariant ThemeVariant { get; set; } = ThemeVariant.Light;
     public int CompactBarScalePercent { get; set; } = 100;
     public int SettingsUiZoomPercent { get; set; } = 100;
-    public int SettingsWindowWidth { get; set; } = 880;
-    public int SettingsWindowHeight { get; set; } = 740;
+    public int SettingsWindowWidth { get; set; } = 960;
+    public int SettingsWindowHeight { get; set; } = 780;
     public bool ShowCompactBar { get; set; } = true;
     public string BackgroundColor { get; set; } = "#0016181C";
     public bool TransparentBackground { get; set; } = true;
