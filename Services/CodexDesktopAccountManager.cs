@@ -271,15 +271,26 @@ internal sealed class CodexDesktopAccountManager
         int currentMonitorPid,
         IReadOnlySet<int> desktopChatGptPids)
     {
-        if (pid == currentMonitorPid || parentPid == currentMonitorPid)
+        if (pid == currentMonitorPid)
             return false;
 
         string name = NormalizeProcessName(processName);
         if (!DesktopProcessNames.Contains(name, StringComparer.OrdinalIgnoreCase))
             return false;
 
-        if (!string.IsNullOrWhiteSpace(executablePath)
-            && executablePath.Contains(@"\WindowsApps\OpenAI.Codex", StringComparison.OrdinalIgnoreCase))
+        bool isStoreOpenAiCodex = !string.IsNullOrWhiteSpace(executablePath)
+            && executablePath.Contains(@"\WindowsApps\OpenAI.Codex", StringComparison.OrdinalIgnoreCase);
+
+        // AIUsageMonitor never runs ChatGPT.exe as a monitor daemon.
+        // Always include Store OpenAI.Codex ChatGPT.exe even if previously spawned by AIUsageMonitor.
+        if (string.Equals(name, "ChatGPT", StringComparison.OrdinalIgnoreCase) && isStoreOpenAiCodex)
+            return true;
+
+        // Never touch AIUsageMonitor's own monitoring codex.exe child daemons.
+        if (parentPid == currentMonitorPid)
+            return false;
+
+        if (isStoreOpenAiCodex)
             return true;
 
         return desktopChatGptPids.Contains(parentPid);
@@ -291,7 +302,7 @@ internal sealed class CodexDesktopAccountManager
         var desktopChatGptPids = new HashSet<int>();
         foreach (ProcessEntry entry in snapshot)
         {
-            if (entry.Pid == currentMonitorPid || entry.ParentPid == currentMonitorPid)
+            if (entry.Pid == currentMonitorPid)
                 continue;
             if (string.Equals(NormalizeProcessName(entry.Name), "ChatGPT", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(entry.ExecutablePath)
@@ -308,7 +319,7 @@ internal sealed class CodexDesktopAccountManager
             added = false;
             foreach (ProcessEntry entry in snapshot)
             {
-                if (entry.Pid == currentMonitorPid || entry.ParentPid == currentMonitorPid)
+                if (entry.Pid == currentMonitorPid)
                     continue;
                 if (string.Equals(NormalizeProcessName(entry.Name), "ChatGPT", StringComparison.OrdinalIgnoreCase)
                     && desktopChatGptPids.Contains(entry.ParentPid)
@@ -366,14 +377,41 @@ internal sealed class CodexDesktopAccountManager
             catch { }
         }
 
+        // Poll up to 3 seconds until all desktop processes actually exit to prevent launch races
         if (remaining.Count > 0)
-            await Task.Delay(800, cancellationToken).ConfigureAwait(false);
+        {
+            var exitDeadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < exitDeadline && !cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(200, cancellationToken).ConfigureAwait(false);
+                if (FindRunningDesktopAppProcesses(myPid).Count == 0)
+                    break;
+            }
+        }
 
         return (true, initial.Count);
     }
 
     public bool LaunchDesktopApp()
     {
+        // Primary: official Windows Shell MSIX activation matching Start Menu and Toast Notifications
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = @"shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App",
+                UseShellExecute = true
+            });
+            AppLog.Info("Launched Codex Desktop App via shell:AppsFolder MSIX activation.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warning($"Could not launch via shell:AppsFolder: {ex.Message}");
+        }
+
+        // Fallback: direct app execution alias
         try
         {
             string alias = Path.Combine(
@@ -386,31 +424,16 @@ internal sealed class CodexDesktopAccountManager
                     FileName = alias,
                     UseShellExecute = true
                 });
-                AppLog.Info("Launched Codex Desktop App via chatgpt-desktop.exe alias.");
+                AppLog.Info("Launched Codex Desktop App via chatgpt-desktop.exe alias fallback.");
                 return true;
             }
         }
         catch (Exception ex)
         {
-            AppLog.Warning($"Could not launch via chatgpt-desktop.exe alias: {ex.Message}");
+            AppLog.Error("Failed to relaunch Codex Desktop App.", ex);
         }
 
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "explorer.exe",
-                Arguments = @"shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App",
-                UseShellExecute = true
-            });
-            AppLog.Info("Launched Codex Desktop App via shell:AppsFolder fallback.");
-            return true;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error("Failed to relaunch Codex Desktop App.", ex);
-            return false;
-        }
+        return false;
     }
 
     private VaultMetadata LoadMetadataLocked()
